@@ -1,0 +1,11 @@
+profile_id: "prop_firm_50k"
+name: "Prop Firm $50k Guardrails"
+profile_type: "prop_firm_guardrails"
+starting_equity_usd: 50000.0
+risk_per_trade_pct: 0.5
+max_daily_loss_usd: 1000.0
+max_trailing_drawdown_usd: 2500.0
+trailing_drawdown_mode: "intraday_unrealized"
+min_reward_to_risk: 2.0
+max_contracts_or_shares: 5
+max_concurrent_positions: 2

@@ -1,0 +1,65 @@
+{
+  "mcpServers": {
+    "ibkr_hosted_mcp": {
+      "description": "Interactive Brokers hosted MCP (read-only portfolio/positions + non-executing order ticket staging only)",
+      "transport": "streamable_http",
+      "url": "${IBKR_MCP_URL}",
+      "headers": {
+        "Authorization": "Bearer ${IBKR_MCP_TOKEN}"
+      },
+      "read_only": false,
+      "draft_only": true,
+      "allowed_tools": [
+        "get_account_summary",
+        "get_positions",
+        "get_quote",
+        "stage_order_ticket_draft"
+      ]
+    },
+    "tradingview_remote_mcp": {
+      "description": "TradingView remote MCP (read-only chart layout, indicators, and snapshot capture)",
+      "transport": "sse",
+      "url": "${TRADINGVIEW_MCP_URL}",
+      "headers": {
+        "Authorization": "Bearer ${TRADINGVIEW_MCP_TOKEN}"
+      },
+      "read_only": true,
+      "draft_only": false,
+      "allowed_tools": [
+        "get_active_chart_context",
+        "get_indicator_values",
+        "capture_chart_snapshot"
+      ]
+    },
+    "prop_readonly_wrapper": {
+      "description": "Local read-only prop-firm account monitor (Tradovate / Rithmic drawdown & daily loss tracking)",
+      "transport": "stdio",
+      "command": "python3",
+      "args": [
+        "-m",
+        "prop_mcp_readonly"
+      ],
+      "env": {
+        "PROP_PROVIDER": "tradovate_or_rithmic",
+        "PROP_READONLY_TOKEN": "${PROP_READONLY_TOKEN}"
+      },
+      "read_only": true,
+      "draft_only": false,
+      "allowed_tools": [
+        "get_prop_drawdown_state",
+        "get_daily_pnl",
+        "get_open_positions"
+      ]
+    }
+  },
+  "inboundMcpHostExample": {
+    "fastpath_local": {
+      "description": "Expose FastPath itself as a read-only/draft-only MCP server for external agent harnesses and ML pipelines",
+      "transport": "stdio",
+      "command": "./fastpath",
+      "args": [
+        "mcp-serve"
+      ]
+    }
+  }
+}

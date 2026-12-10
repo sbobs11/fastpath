@@ -1,0 +1,11 @@
+profile_id: "personal_compounding"
+name: "Personal Compounding ($25k Equity)"
+profile_type: "personal_compounding"
+starting_equity_usd: 25000.0
+risk_per_trade_pct: 1.0
+max_daily_loss_usd: 750.0
+max_trailing_drawdown_usd: null
+trailing_drawdown_mode: "none"
+min_reward_to_risk: 2.0
+max_contracts_or_shares: 100
+max_concurrent_positions: 3

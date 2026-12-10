@@ -1,0 +1,32 @@
+# Python
+.venv/
+backend/.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Local databases & secrets
+*.db
+*.sqlite
+*.sqlite3
+.env
+.env.*
+!.env.example
+.agents/mcp_config.json
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+coverage/
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/

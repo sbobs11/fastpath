@@ -1,0 +1,1151 @@
+import { z } from "zod";
+import {
+  AccountRiskProfile,
+  CapabilitiesManifest,
+  CapabilitiesManifestSchema,
+  EODReviewSummary,
+  EODReviewSummarySchema,
+  ExtensionManifest,
+  ExtensionManifestSchema,
+  ExtensionPort,
+  LLMRouteConfig,
+  LLMRouteConfigSchema,
+  OrderTicketDraft,
+  OrderTicketDraftSchema,
+  PortableStrategyBundle,
+  PortableStrategyBundleSchema,
+  StrategiesCatalogResponse,
+  StrategiesCatalogResponseSchema,
+  StrategyDefinition,
+  TradeRecommendationCard,
+  TradeRecommendationCardSchema,
+  VisualizationOverlayPayload,
+  VisualizationOverlayPayloadSchema,
+} from "../types/contracts";
+
+export type ApiDataSource = "live" | "offline";
+
+export interface ApiResult<T> {
+  data: T;
+  source: ApiDataSource;
+}
+
+export const StrategyExportResultSchema = z
+  .object({
+    bundle: PortableStrategyBundleSchema,
+    yaml_text: z.string().min(1),
+    stripped_fields: z.array(z.string()),
+  })
+  .strict();
+export type StrategyExportResult = z.infer<typeof StrategyExportResultSchema>;
+
+export interface DraftTicketResponse {
+  draft: OrderTicketDraft;
+  updatedCard: TradeRecommendationCard | null;
+}
+
+const DEFAULT_STRIPPED_FIELDS: readonly string[] = [
+  "api_key",
+  "api_key_env_var",
+  "bearer_token",
+  "webhook_secret",
+  "passphrase",
+  "account_alias",
+  "current_equity_usd",
+  "high_water_mark_usd",
+  "realized_daily_pnl_usd",
+  "unrealized_open_pnl_usd",
+  "starting_equity_usd",
+  "max_daily_loss_usd",
+];
+
+const RAW_SEED_PROVIDERS = [
+  {
+    provider_id: "tradingview_webhook",
+    display_name: "TradingView Pine & Remote MCP",
+    adapter_type: "charting",
+    can_stream_quotes: false,
+    can_receive_webhooks: true,
+    can_read_positions: false,
+    can_draft_orders: false,
+    supports_mcp: true,
+    connection_state: "connected",
+    notes: "Normalized TradingView webhook alerts and read-only chart telemetry.",
+  },
+  {
+    provider_id: "ibkr_readonly",
+    display_name: "Interactive Brokers (Hosted MCP)",
+    adapter_type: "broker",
+    can_stream_quotes: true,
+    can_receive_webhooks: false,
+    can_read_positions: true,
+    can_draft_orders: true,
+    supports_mcp: true,
+    connection_state: "mock",
+    notes: "Read-only balances/positions & NON_EXECUTING_DRAFT ticket staging only.",
+  },
+  {
+    provider_id: "prop_readonly_wrapper",
+    display_name: "Prop-Firm Monitor (Tradovate / Rithmic)",
+    adapter_type: "broker",
+    can_stream_quotes: true,
+    can_receive_webhooks: false,
+    can_read_positions: true,
+    can_draft_orders: false,
+    supports_mcp: true,
+    connection_state: "degraded",
+    notes: "Read-only trailing drawdown telemetry; ticket drafting unsupported by wrapper.",
+  },
+] as const;
+
+const RAW_SEED_STRATEGIES = [
+  {
+    strategy_id: "orb_breakout",
+    name: "15m Opening Range Breakout (RTH)",
+    version: "1.2.0",
+    description:
+      "Momentum continuation out of the first 15-minute RTH opening range validated by relative volume and VWAP alignment.",
+    instruments: ["ES", "NQ", "SPY", "QQQ"],
+    timeframes: ["5m", "15m"],
+    quantitative_filters: {
+      min_rvol: 1.5,
+      vwap_relation: "above",
+      orb_window_minutes: 15,
+      min_atr: 4.5,
+      allowed_sessions: ["rth_open"],
+    },
+    llm_criteria: {
+      setup_rubric:
+        "Breakout candle closes decisively outside the 15-minute ORB range on RVOL >= 1.5x with VWAP support and clean path to prior day high/low.",
+      invalidation_signals: [
+        "Immediate snapback inside 15m opening range",
+        "Loss of session VWAP on expanding sell volume",
+        "Opposing higher-timeframe liquidity sweep",
+      ],
+      min_confidence_score: 0.72,
+      require_chart_vision: true,
+    },
+    tags: ["orb", "momentum", "rth-open"],
+  },
+  {
+    strategy_id: "vwap_rebound",
+    name: "Intraday VWAP Reclaim & Rebound",
+    version: "1.1.0",
+    description:
+      "Structured pullback into anchored session VWAP following an opening impulse, filtering for absorption and asymmetric R:R.",
+    instruments: ["ES", "NQ", "MES", "MNQ"],
+    timeframes: ["2m", "5m"],
+    quantitative_filters: {
+      min_rvol: 1.25,
+      vwap_relation: "near",
+      orb_window_minutes: null,
+      min_atr: 3.0,
+      allowed_sessions: ["rth_open", "midday", "power_hour"],
+    },
+    llm_criteria: {
+      setup_rubric:
+        "Controlled retrace into session VWAP with lower-wick rejection, higher-low market structure, and sustained breadth alignment.",
+      invalidation_signals: [
+        "Two consecutive 5m closes through VWAP",
+        "Delta divergence against rebound leg",
+        "Failure to reclaim prior 5m swing pivot",
+      ],
+      min_confidence_score: 0.68,
+      require_chart_vision: false,
+    },
+    tags: ["vwap", "rebound", "pullback"],
+  },
+] as const;
+
+const RAW_SEED_RISK_PROFILES = [
+  {
+    profile_id: "prop_firm_50k",
+    name: "Prop Firm 50K Evaluation Guardrails",
+    profile_type: "prop_firm_guardrails",
+    starting_equity_usd: 50000,
+    risk_per_trade_pct: 0.5,
+    max_daily_loss_usd: 1000,
+    max_trailing_drawdown_usd: 2000,
+    trailing_drawdown_mode: "intraday_unrealized",
+    min_reward_to_risk: 2.0,
+    max_contracts_or_shares: 5,
+    max_concurrent_positions: 2,
+  },
+  {
+    profile_id: "personal_compounding",
+    name: "Personal Margin Compounding ($100K)",
+    profile_type: "personal_compounding",
+    starting_equity_usd: 100000,
+    risk_per_trade_pct: 1.0,
+    max_daily_loss_usd: 2500,
+    max_trailing_drawdown_usd: null,
+    trailing_drawdown_mode: "none",
+    min_reward_to_risk: 2.0,
+    max_contracts_or_shares: 12,
+    max_concurrent_positions: 3,
+  },
+] as const;
+
+const RAW_SEED_ROUTING = [
+  {
+    task_type: "triage",
+    provider: "mock",
+    model_id: "mock-triage-v1",
+    temperature: 0.1,
+    max_tokens: 1024,
+    timeout_seconds: 12.0,
+    api_base: null,
+    api_key_env_var: null,
+  },
+  {
+    task_type: "chart_vision",
+    provider: "gemini",
+    model_id: "gemini/gemini-2.5-pro",
+    temperature: 0.1,
+    max_tokens: 2048,
+    timeout_seconds: 20.0,
+    api_base: null,
+    api_key_env_var: "GEMINI_API_KEY",
+  },
+  {
+    task_type: "eod_review",
+    provider: "anthropic",
+    model_id: "anthropic/claude-sonnet-4-20250514",
+    temperature: 0.2,
+    max_tokens: 2048,
+    timeout_seconds: 25.0,
+    api_base: null,
+    api_key_env_var: "ANTHROPIC_API_KEY",
+  },
+] as const;
+
+const RAW_SEED_RECOMMENDATIONS = [
+  {
+    card_id: "card_es_orb_001",
+    created_at_utc: "2026-12-05T14:46:10Z",
+    symbol: "ES",
+    strategy_id: "orb_breakout",
+    risk_profile_id: "prop_firm_50k",
+    direction: "long",
+    action_status: "PENDING_HUMAN_REVIEW",
+    hitl_locked: true,
+    entry_price: 5942.5,
+    stop_loss_price: 5940.0,
+    take_profit_targets: [5947.5, 5950.0],
+    reward_to_risk: 2.0,
+    recommended_quantity: 2,
+    dollar_risk_usd: 250.0,
+    confidence_score: 0.84,
+    thesis_summary:
+      "ES broke above 15m ORB high (5941.75) on 1.78x RVOL with sustained VWAP reclaim and positive NYSE tick breadth.",
+    invalidation_reason:
+      "5m close below 5940.00 invalidates opening range expansion and violates VWAP defense.",
+    risk_check: {
+      approved: true,
+      circuit_breaker_triggered: false,
+      recommended_quantity: 2,
+      dollar_risk_usd: 250.0,
+      reward_to_risk: 2.0,
+      remaining_daily_loss_buffer_usd: 820.0,
+      remaining_trailing_dd_buffer_usd: 1640.0,
+      rejection_reasons: [],
+    },
+    order_ticket_draft: null,
+    llm_route_used: "mock/mock-triage-v1 + gemini/gemini-2.5-pro",
+  },
+  {
+    card_id: "card_nq_vwap_002",
+    created_at_utc: "2026-12-05T15:12:04Z",
+    symbol: "NQ",
+    strategy_id: "vwap_rebound",
+    risk_profile_id: "prop_firm_50k",
+    direction: "short",
+    action_status: "BLOCKED_BY_RISK_ENGINE",
+    hitl_locked: true,
+    entry_price: 21180.0,
+    stop_loss_price: 21215.0,
+    take_profit_targets: [21125.0, 21095.0],
+    reward_to_risk: 1.57,
+    recommended_quantity: 0,
+    dollar_risk_usd: 0.0,
+    confidence_score: 0.58,
+    thesis_summary:
+      "NQ rejected lower VWAP band during midday chop, but wide stop structure compresses reward-to-risk below profile threshold.",
+    invalidation_reason:
+      "Reclaim above 21215.00 triggers short squeeze into morning value area high.",
+    risk_check: {
+      approved: false,
+      circuit_breaker_triggered: true,
+      recommended_quantity: 0,
+      dollar_risk_usd: 0.0,
+      reward_to_risk: 1.57,
+      remaining_daily_loss_buffer_usd: 180.0,
+      remaining_trailing_dd_buffer_usd: 410.0,
+      rejection_reasons: [
+        "Reward-to-risk 1.57x below profile minimum 2.00x",
+        "FastPath score 0.58 below strategy threshold 0.68",
+      ],
+    },
+    order_ticket_draft: null,
+    llm_route_used: "mock/mock-triage-v1",
+  },
+] as const;
+
+const RAW_SEED_EOD_REVIEW = {
+  session_date: "2026-12-05",
+  discipline_score: 0.89,
+  edge_observations: [
+    "High-confidence RTH opening range breakouts (>= 0.72) aligned with RVOL >= 1.5x delivered cleanest directional expansion.",
+    "Standing aside on compressed midday VWAP counter-trend signals preserved intraday trailing drawdown cushion.",
+  ],
+  risk_adherence_notes: [
+    "Zero daily loss or trailing drawdown circuit-breaker violations across the session.",
+    "100% HITL non-executing workflow maintained on every staged broker order ticket.",
+  ],
+  next_session_focus:
+    "Require >= 2.0R asymmetry on first-hour ES/NQ breakouts and halt new staging if daily buffer drops below $300.",
+} as const;
+
+const RAW_SEED_EXTENSIONS = [
+  {
+    extension_id: "litellm_gateway",
+    display_name: "LiteLLM Task Gateway",
+    port: "model_scorer",
+    transport: "builtin",
+    version: "1.0.0",
+    enabled: true,
+    connection_state: "connected",
+    description: "Unified task-scoped LLM triage and chart vision scorer via LiteLLM.",
+    endpoint_or_command: null,
+    auth_env_var: null,
+    input_schema_name: "MarketContextPayload+StrategyDefinition",
+    output_schema_name: "LLMSetupAssessment",
+    capabilities: ["triage", "chart_vision", "eod_review"],
+  },
+  {
+    extension_id: "quant_bayesian_scorer",
+    display_name: "Quant Bayesian Scorer",
+    port: "model_scorer",
+    transport: "builtin",
+    version: "1.0.0",
+    enabled: true,
+    connection_state: "connected",
+    description:
+      "Deterministic Bayesian log-odds scorer calibrated on RVOL, VWAP, and ORB structure.",
+    endpoint_or_command: null,
+    auth_env_var: null,
+    input_schema_name: "MarketContextPayload+StrategyDefinition",
+    output_schema_name: "LLMSetupAssessment",
+    capabilities: ["bayesian_calibration", "offline_deterministic", "zero_llm_cost"],
+  },
+  {
+    extension_id: "hybrid_ensemble_scorer",
+    display_name: "Hybrid Ensemble Scorer",
+    port: "model_scorer",
+    transport: "builtin",
+    version: "1.0.0",
+    enabled: true,
+    connection_state: "connected",
+    description:
+      "Calibrated probability blend combining Quant Bayesian prior with LiteLLM setup reasoning.",
+    endpoint_or_command: null,
+    auth_env_var: null,
+    input_schema_name: "MarketContextPayload+StrategyDefinition",
+    output_schema_name: "LLMSetupAssessment",
+    capabilities: ["weighted_ensemble", "confidence_calibration", "invalidation_synthesis"],
+  },
+  {
+    extension_id: "synthetic_market_feed",
+    display_name: "Synthetic Market Data Feed",
+    port: "data",
+    transport: "builtin",
+    version: "1.0.0",
+    enabled: true,
+    connection_state: "mock",
+    description:
+      "Deterministic intraday OHLCV, VWAP, ATR, and RVOL context feed for replay and testing.",
+    endpoint_or_command: null,
+    auth_env_var: null,
+    input_schema_name: "SymbolTimeframeRequest",
+    output_schema_name: "MarketContextPayload",
+    capabilities: ["market_context", "offline_replay", "vwap_atr_rvol"],
+  },
+  {
+    extension_id: "fastpath_payoff_band",
+    display_name: "FastPath Payoff & R-Density Overlay",
+    port: "visualization",
+    transport: "builtin",
+    version: "1.0.0",
+    enabled: true,
+    connection_state: "connected",
+    description:
+      "Declarative structural price levels and calibrated expected R-multiple distribution.",
+    endpoint_or_command: null,
+    auth_env_var: null,
+    input_schema_name: "MarketContextPayload+TradeRecommendationCard",
+    output_schema_name: "VisualizationOverlayPayload",
+    capabilities: ["structural_levels", "probability_density", "expected_value_r"],
+  },
+  {
+    extension_id: "mock_broker",
+    display_name: "Mock Broker (HITL Draft Staging)",
+    port: "broker",
+    transport: "builtin",
+    version: "1.0.0",
+    enabled: true,
+    connection_state: "mock",
+    description: "Read-only account telemetry and non-executing order ticket draft staging.",
+    endpoint_or_command: null,
+    auth_env_var: null,
+    input_schema_name: "TradeRecommendationCard",
+    output_schema_name: "OrderTicketDraft",
+    capabilities: ["read_positions", "non_executing_draft"],
+  },
+  {
+    extension_id: "tradingview_webhook",
+    display_name: "TradingView Webhook Adapter",
+    port: "charting",
+    transport: "http_webhook",
+    version: "1.0.0",
+    enabled: true,
+    connection_state: "connected",
+    description: "Normalizes incoming TradingView Pine webhook alerts into MarketContextPayload.",
+    endpoint_or_command: "/api/webhooks/tradingview",
+    auth_env_var: null,
+    input_schema_name: "TradingViewAlertPayload",
+    output_schema_name: "MarketContextPayload",
+    capabilities: ["webhook_ingest", "alert_normalization"],
+  },
+] as const;
+
+function buildOfflineVisualizationOverlay(params: {
+  symbol: string;
+  extensionId?: string;
+  card?: TradeRecommendationCard | null;
+}): VisualizationOverlayPayload {
+  const card = params.card ?? null;
+  const symbol = card?.symbol ?? params.symbol;
+  const extensionId = params.extensionId ?? "fastpath_payoff_band";
+  const entry = card?.entry_price ?? 5942.5;
+  const stop = card?.stop_loss_price ?? 5940.0;
+  const target1 = card?.take_profit_targets[0] ?? 5947.5;
+  const confidence = card?.confidence_score ?? 0.84;
+  const rewardToRisk = card?.reward_to_risk ?? 2.0;
+  const direction = card?.direction ?? "long";
+
+  const pWin = Math.min(0.92, Math.max(0.15, confidence));
+  const pLoss = 1 - pWin;
+  const scratchProb = 0.08;
+  const lossMass = pLoss * (1 - scratchProb);
+  const winMass = pWin * (1 - scratchProb);
+
+  const winSplits: readonly [number, number, number] =
+    rewardToRisk >= 2.2
+      ? [0.24, 0.46, 0.3]
+      : rewardToRisk >= 1.8
+        ? [0.3, 0.48, 0.22]
+        : [0.48, 0.38, 0.14];
+
+  const rawProbs = [
+    lossMass * 0.18,
+    lossMass * 0.52,
+    lossMass * 0.3,
+    scratchProb,
+    winMass * winSplits[0],
+    winMass * winSplits[1],
+    winMass * winSplits[2],
+  ];
+  const rounded = rawProbs.map((val) => Number(val.toFixed(3)));
+  const totalRounded = rounded.reduce((sum, val) => sum + val, 0);
+  rounded[4] = Number(Math.max(0.01, rounded[4] + (1 - totalRounded)).toFixed(3));
+
+  const rValues: readonly number[] = [-1.5, -1.0, -0.5, 0.0, 1.0, 2.0, 3.0];
+  const rLabels = ["-1.5R", "-1.0R", "-0.5R", "0.0R", "+1.0R", "+2.0R", "+3.0R"] as const;
+  const densityPoints = rLabels.map((label, idx) => ({
+    x: label,
+    y: rounded[idx],
+    label: `${(rounded[idx] * 100).toFixed(1)}%`,
+  }));
+
+  const expectedValueR = Number(
+    rValues.reduce<number>((acc, rVal, idx) => acc + rVal * rounded[idx], 0).toFixed(2)
+  );
+
+  return VisualizationOverlayPayloadSchema.parse({
+    overlay_id: card ? `overlay_${card.card_id}` : `overlay_${symbol.toLowerCase()}_default`,
+    source_extension_id: extensionId,
+    symbol,
+    title: card
+      ? `${symbol} · ${card.strategy_id} Payoff & R-Distribution`
+      : `${symbol} · Expected Payoff & R-Distribution`,
+    series: [
+      {
+        series_id: "structural_levels",
+        label: "Structural Levels",
+        kind: "level",
+        points: [
+          { x: "Stop", y: stop, label: `Stop ${stop.toFixed(2)}` },
+          { x: "Entry", y: entry, label: `Entry ${entry.toFixed(2)}` },
+          { x: "Target 1", y: target1, label: `Target 1 ${target1.toFixed(2)}` },
+        ],
+      },
+      {
+        series_id: "r_multiple_density",
+        label: "Expected R-Multiple Distribution",
+        kind: "probability_density",
+        points: densityPoints,
+      },
+    ],
+    summary_metrics: {
+      confidence_score: Number(confidence.toFixed(2)),
+      reward_to_risk: Number(rewardToRisk.toFixed(2)),
+      expected_value_r: expectedValueR,
+      direction,
+    },
+  });
+}
+
+const SEED_RECOMMENDATIONS = TradeRecommendationCardSchema.array().parse(
+  RAW_SEED_RECOMMENDATIONS
+);
+
+export const OFFLINE_SEED_DATA: {
+  providers: CapabilitiesManifest[];
+  catalog: StrategiesCatalogResponse;
+  routing: LLMRouteConfig[];
+  recommendations: TradeRecommendationCard[];
+  eodReview: EODReviewSummary;
+  extensions: ExtensionManifest[];
+  visualizationOverlay: VisualizationOverlayPayload;
+} = {
+  providers: CapabilitiesManifestSchema.array().parse(RAW_SEED_PROVIDERS),
+  catalog: StrategiesCatalogResponseSchema.parse({
+    strategies: RAW_SEED_STRATEGIES,
+    risk_profiles: RAW_SEED_RISK_PROFILES,
+  }),
+  routing: LLMRouteConfigSchema.array().parse(RAW_SEED_ROUTING),
+  recommendations: SEED_RECOMMENDATIONS,
+  eodReview: EODReviewSummarySchema.parse(RAW_SEED_EOD_REVIEW),
+  extensions: ExtensionManifestSchema.array().parse(RAW_SEED_EXTENSIONS),
+  visualizationOverlay: buildOfflineVisualizationOverlay({
+    symbol: SEED_RECOMMENDATIONS[0]?.symbol ?? "ES",
+    extensionId: "fastpath_payoff_band",
+    card: SEED_RECOMMENDATIONS[0] ?? null,
+  }),
+};
+
+interface OfflineMutableState {
+  routing: LLMRouteConfig[];
+  recommendations: TradeRecommendationCard[];
+  extensions: ExtensionManifest[];
+  visualizationOverlay: VisualizationOverlayPayload;
+  simCounter: number;
+}
+
+function cloneOfflineState(): OfflineMutableState {
+  return {
+    routing: structuredClone(OFFLINE_SEED_DATA.routing),
+    recommendations: structuredClone(OFFLINE_SEED_DATA.recommendations),
+    extensions: structuredClone(OFFLINE_SEED_DATA.extensions),
+    visualizationOverlay: structuredClone(OFFLINE_SEED_DATA.visualizationOverlay),
+    simCounter: 0,
+  };
+}
+
+let offlineState: OfflineMutableState = cloneOfflineState();
+
+export function resetOfflineSeedState(): void {
+  offlineState = cloneOfflineState();
+}
+
+function formatYamlScalar(value: string | number | boolean | null): string {
+  if (value === null) {
+    return "null";
+  }
+  if (typeof value === "boolean" || typeof value === "number") {
+    return String(value);
+  }
+  const escaped = value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  return `"${escaped}"`;
+}
+
+function serializeYamlLines(value: unknown, indent = 0): string[] {
+  const pad = "  ".repeat(indent);
+  if (value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+    return [`${pad}${formatYamlScalar(value)}`];
+  }
+  if (Array.isArray(value)) {
+    if (value.length === 0) {
+      return [`${pad}[]`];
+    }
+    const lines: string[] = [];
+    for (const item of value) {
+      if (
+        item === null ||
+        typeof item === "string" ||
+        typeof item === "number" ||
+        typeof item === "boolean"
+      ) {
+        lines.push(`${pad}- ${formatYamlScalar(item)}`);
+      } else {
+        lines.push(`${pad}-`);
+        lines.push(...serializeYamlLines(item, indent + 1));
+      }
+    }
+    return lines;
+  }
+  if (typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>);
+    if (entries.length === 0) {
+      return [`${pad}{}`];
+    }
+    const lines: string[] = [];
+    for (const [key, val] of entries) {
+      if (
+        val === null ||
+        typeof val === "string" ||
+        typeof val === "number" ||
+        typeof val === "boolean"
+      ) {
+        lines.push(`${pad}${key}: ${formatYamlScalar(val)}`);
+      } else if (Array.isArray(val) && val.length === 0) {
+        lines.push(`${pad}${key}: []`);
+      } else {
+        lines.push(`${pad}${key}:`);
+        lines.push(...serializeYamlLines(val, indent + 1));
+      }
+    }
+    return lines;
+  }
+  return [`${pad}null`];
+}
+
+export function buildSanitizedYamlExport(
+  strategy: StrategyDefinition,
+  riskProfile: AccountRiskProfile | null = null,
+  strippedFields: readonly string[] = DEFAULT_STRIPPED_FIELDS
+): StrategyExportResult {
+  const bundle: PortableStrategyBundle = PortableStrategyBundleSchema.parse({
+    bundle_version: "1.0",
+    exported_by: "FastPath",
+    strategy,
+    risk_profile: riskProfile,
+  });
+
+  const yamlLines = [
+    "# FastPath — Sanitized Portable Strategy Bundle",
+    "# Credentials, API tokens, account aliases, live balances, and high-water marks stripped.",
+    ...serializeYamlLines(bundle),
+  ];
+
+  return StrategyExportResultSchema.parse({
+    bundle,
+    yaml_text: yamlLines.join("\n"),
+    stripped_fields: [...strippedFields],
+  });
+}
+
+async function fetchJsonOrOffline<T>(
+  input: string,
+  init: RequestInit | undefined,
+  validateLive: (payload: unknown) => T,
+  offlineFallback: () => T
+): Promise<ApiResult<T>> {
+  let response: Response | null = null;
+  try {
+    response = await fetch(input, init);
+  } catch {
+    return {
+      data: offlineFallback(),
+      source: "offline",
+    };
+  }
+
+  if (!response.ok) {
+    return {
+      data: offlineFallback(),
+      source: "offline",
+    };
+  }
+
+  const json: unknown = await response.json();
+  return {
+    data: validateLive(json),
+    source: "live",
+  };
+}
+
+export async function fetchProviderCapabilities(): Promise<ApiResult<CapabilitiesManifest[]>> {
+  return fetchJsonOrOffline(
+    "/api/providers/capabilities",
+    { method: "GET", headers: { Accept: "application/json" } },
+    (payload) => CapabilitiesManifestSchema.array().parse(payload),
+    () => structuredClone(OFFLINE_SEED_DATA.providers)
+  );
+}
+
+export async function fetchStrategiesCatalog(): Promise<ApiResult<StrategiesCatalogResponse>> {
+  return fetchJsonOrOffline(
+    "/api/strategies",
+    { method: "GET", headers: { Accept: "application/json" } },
+    (payload) => StrategiesCatalogResponseSchema.parse(payload),
+    () => structuredClone(OFFLINE_SEED_DATA.catalog)
+  );
+}
+
+export async function fetchRoutingConfigs(): Promise<ApiResult<LLMRouteConfig[]>> {
+  return fetchJsonOrOffline(
+    "/api/routing",
+    { method: "GET", headers: { Accept: "application/json" } },
+    (payload) => LLMRouteConfigSchema.array().parse(payload),
+    () => structuredClone(offlineState.routing)
+  );
+}
+
+export async function updateRoutingConfig(
+  routeInput: LLMRouteConfig
+): Promise<ApiResult<LLMRouteConfig[]>> {
+  const validatedRoute = LLMRouteConfigSchema.parse(routeInput);
+
+  const mergeSingleRoute = (routes: LLMRouteConfig[], next: LLMRouteConfig): LLMRouteConfig[] => {
+    const exists = routes.some((item) => item.task_type === next.task_type);
+    if (!exists) {
+      return [...routes, next];
+    }
+    return routes.map((item) => (item.task_type === next.task_type ? next : item));
+  };
+
+  return fetchJsonOrOffline(
+    "/api/routing",
+    {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(validatedRoute),
+    },
+    (payload) => {
+      if (Array.isArray(payload)) {
+        const parsed = LLMRouteConfigSchema.array().parse(payload);
+        offlineState.routing = parsed;
+        return parsed;
+      }
+      if (payload !== null && typeof payload === "object" && "routes" in payload) {
+        const container = z.object({ routes: LLMRouteConfigSchema.array() }).strict().parse(payload);
+        offlineState.routing = container.routes;
+        return container.routes;
+      }
+      const single = LLMRouteConfigSchema.parse(payload);
+      const merged = mergeSingleRoute(offlineState.routing, single);
+      offlineState.routing = merged;
+      return merged;
+    },
+    () => {
+      offlineState.routing = mergeSingleRoute(offlineState.routing, validatedRoute);
+      return structuredClone(offlineState.routing);
+    }
+  );
+}
+
+export async function fetchRecommendations(): Promise<ApiResult<TradeRecommendationCard[]>> {
+  return fetchJsonOrOffline(
+    "/api/recommendations",
+    { method: "GET", headers: { Accept: "application/json" } },
+    (payload) => TradeRecommendationCardSchema.array().parse(payload),
+    () => structuredClone(offlineState.recommendations)
+  );
+}
+
+export async function simulateTradingViewWebhook(params: {
+  strategy: StrategyDefinition;
+  riskProfile: AccountRiskProfile;
+  routingConfigs: LLMRouteConfig[];
+  scorerExtensionId?: string;
+}): Promise<ApiResult<TradeRecommendationCard>> {
+  const { strategy, riskProfile, routingConfigs, scorerExtensionId } = params;
+  const isVwap = strategy.strategy_id === "vwap_rebound";
+  const isProp = riskProfile.profile_type === "prop_firm_guardrails";
+
+  const webhookPayload = isVwap
+    ? {
+        symbol: strategy.instruments[0] ?? "ES",
+        asset_class: "futures",
+        timeframe: strategy.timeframes[0] ?? "5m",
+        last_price: 5948.25,
+        vwap: 5947.5,
+        atr_14: 6.4,
+        rvol: 1.48,
+        orb_high: 5952.0,
+        orb_low: 5939.0,
+        point_value_usd: 50.0,
+        signal_hint: "long",
+        strategy_id: strategy.strategy_id,
+        risk_profile_id: riskProfile.profile_id,
+      }
+    : {
+        symbol: strategy.instruments[0] ?? "ES",
+        asset_class: "futures",
+        timeframe: strategy.timeframes[0] ?? "5m",
+        last_price: 5956.5,
+        vwap: 5949.0,
+        atr_14: 7.2,
+        rvol: 1.85,
+        orb_high: 5954.25,
+        orb_low: 5941.5,
+        point_value_usd: 50.0,
+        signal_hint: "long",
+        strategy_id: strategy.strategy_id,
+        risk_profile_id: riskProfile.profile_id,
+      };
+
+  const searchParams = new URLSearchParams({
+    strategy_id: strategy.strategy_id,
+    risk_profile_id: riskProfile.profile_id,
+  });
+  if (scorerExtensionId) {
+    searchParams.set("scorer_extension_id", scorerExtensionId);
+  }
+  const query = searchParams.toString();
+
+  return fetchJsonOrOffline(
+    `/api/webhooks/tradingview?${query}`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(webhookPayload),
+    },
+    (payload) => TradeRecommendationCardSchema.parse(payload),
+    () => {
+      offlineState.simCounter += 1;
+      const triageRoute = routingConfigs.find((r) => r.task_type === "triage");
+      const routeLabel =
+        scorerExtensionId && scorerExtensionId !== "litellm_gateway"
+          ? `extension/${scorerExtensionId}`
+          : triageRoute
+            ? `${triageRoute.provider}/${triageRoute.model_id}`
+            : "mock/mock-triage-v1";
+
+      const riskBudgetUsd =
+        riskProfile.starting_equity_usd * (riskProfile.risk_per_trade_pct / 100);
+      const stopDistancePts = isVwap ? 2.5 : 3.0;
+      const pointValue = 50;
+      const perContractRisk = stopDistancePts * pointValue;
+      const computedQty = Math.max(
+        1,
+        Math.min(
+          riskProfile.max_contracts_or_shares,
+          Math.floor(riskBudgetUsd / perContractRisk)
+        )
+      );
+      const entry = webhookPayload.last_price;
+      const stop = Number((entry - stopDistancePts).toFixed(2));
+      const tp1 = Number((entry + stopDistancePts * 2.2).toFixed(2));
+      const tp2 = Number((entry + stopDistancePts * 3.0).toFixed(2));
+      const dollarRisk = Number((computedQty * perContractRisk).toFixed(2));
+
+      const card = TradeRecommendationCardSchema.parse({
+        card_id: `card_sim_${strategy.strategy_id}_${offlineState.simCounter}`,
+        created_at_utc: new Date().toISOString(),
+        symbol: webhookPayload.symbol,
+        strategy_id: strategy.strategy_id,
+        risk_profile_id: riskProfile.profile_id,
+        direction: "long",
+        action_status: "PENDING_HUMAN_REVIEW",
+        hitl_locked: true,
+        entry_price: entry,
+        stop_loss_price: stop,
+        take_profit_targets: [tp1, tp2],
+        reward_to_risk: 2.2,
+        recommended_quantity: computedQty,
+        dollar_risk_usd: dollarRisk,
+        confidence_score: isVwap ? 0.78 : 0.86,
+        thesis_summary: isVwap
+          ? `Simulated TradingView alert: ${webhookPayload.symbol} reclaimed session VWAP (${webhookPayload.vwap}) on ${webhookPayload.rvol}x RVOL with higher-low absorption.`
+          : `Simulated TradingView alert: ${webhookPayload.symbol} broke cleanly above 15m ORB high (${webhookPayload.orb_high}) on ${webhookPayload.rvol}x RVOL.`,
+        invalidation_reason: `Sustained 5m close below ${stop.toFixed(2)} invalidates setup structure.`,
+        risk_check: {
+          approved: true,
+          circuit_breaker_triggered: false,
+          recommended_quantity: computedQty,
+          dollar_risk_usd: dollarRisk,
+          reward_to_risk: 2.2,
+          remaining_daily_loss_buffer_usd: isProp
+            ? Math.max(0, riskProfile.max_daily_loss_usd - 180)
+            : Math.max(0, riskProfile.max_daily_loss_usd - 220),
+          remaining_trailing_dd_buffer_usd: isProp
+            ? Math.max(0, (riskProfile.max_trailing_drawdown_usd ?? 2000) - 360)
+            : null,
+          rejection_reasons: [],
+        },
+        order_ticket_draft: null,
+        llm_route_used: routeLabel,
+      });
+
+      offlineState.recommendations = [card, ...offlineState.recommendations];
+      return card;
+    }
+  );
+}
+
+export async function draftOrderTicket(params: {
+  card: TradeRecommendationCard;
+  brokerProviderId: string;
+}): Promise<ApiResult<DraftTicketResponse>> {
+  const { card, brokerProviderId } = params;
+
+  if (card.action_status === "BLOCKED_BY_RISK_ENGINE" || card.recommended_quantity <= 0) {
+    throw new Error("Risk engine blocked setup: non-executing ticket staging refused.");
+  }
+
+  return fetchJsonOrOffline(
+    `/api/recommendations/${encodeURIComponent(card.card_id)}/draft-ticket`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({ broker_provider_id: brokerProviderId }),
+    },
+    (payload) => {
+      const asDraft = OrderTicketDraftSchema.safeParse(payload);
+      if (asDraft.success) {
+        return {
+          draft: asDraft.data,
+          updatedCard: null,
+        };
+      }
+      const asCard = TradeRecommendationCardSchema.parse(payload);
+      if (!asCard.order_ticket_draft) {
+        throw new Error("Server returned updated recommendation without order_ticket_draft.");
+      }
+      return {
+        draft: asCard.order_ticket_draft,
+        updatedCard: asCard,
+      };
+    },
+    () => {
+      const draft = OrderTicketDraftSchema.parse({
+        draft_id: `draft_${card.card_id}`,
+        broker_provider_id: brokerProviderId,
+        symbol: card.symbol,
+        side: card.direction === "short" ? "SELL" : "BUY",
+        quantity: card.recommended_quantity,
+        entry_type: "LIMIT",
+        limit_price: card.entry_price,
+        stop_loss_price: card.stop_loss_price,
+        take_profit_price: card.take_profit_targets[0],
+        execution_mode: "NON_EXECUTING_DRAFT",
+        auto_execute: false,
+        human_confirmation_instructions:
+          "HITL NON-EXECUTING DRAFT: Review limit, stop, target, and account risk buffers, then manually submit inside your broker terminal. Automated execution is permanently disabled.",
+      });
+
+      const updatedCard = TradeRecommendationCardSchema.parse({
+        ...card,
+        action_status: "DRAFTED_NON_EXECUTING",
+        order_ticket_draft: draft,
+      });
+
+      offlineState.recommendations = offlineState.recommendations.map((item) =>
+        item.card_id === card.card_id ? updatedCard : item
+      );
+
+      return {
+        draft,
+        updatedCard,
+      };
+    }
+  );
+}
+
+export async function exportSanitizedStrategy(params: {
+  strategy: StrategyDefinition;
+  riskProfile?: AccountRiskProfile | null;
+}): Promise<ApiResult<StrategyExportResult>> {
+  const { strategy, riskProfile = null } = params;
+
+  return fetchJsonOrOffline(
+    "/api/strategies/export",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({
+        strategy_id: strategy.strategy_id,
+      }),
+    },
+    (payload) => {
+      if (payload !== null && typeof payload === "object") {
+        const raw = payload as Record<string, unknown>;
+        if (
+          "bundle" in raw &&
+          ("yaml_content" in raw || "yaml_text" in raw || "yaml" in raw)
+        ) {
+          const bundle = PortableStrategyBundleSchema.parse(raw.bundle);
+          const yamlText = z
+            .string()
+            .min(1)
+            .parse(raw.yaml_content ?? raw.yaml_text ?? raw.yaml);
+          const strippedFields = z
+            .array(z.string())
+            .parse(
+              raw.sanitized_fields_removed ??
+                raw.stripped_fields ?? [...DEFAULT_STRIPPED_FIELDS]
+            );
+          return StrategyExportResultSchema.parse({
+            bundle,
+            yaml_text: yamlText,
+            stripped_fields: strippedFields,
+          });
+        }
+        if ("bundle_version" in raw && "strategy" in raw) {
+          const bundle = PortableStrategyBundleSchema.parse(raw);
+          return buildSanitizedYamlExport(bundle.strategy, bundle.risk_profile ?? null);
+        }
+      }
+      return StrategyExportResultSchema.parse(payload);
+    },
+    () => buildSanitizedYamlExport(strategy, riskProfile)
+  );
+}
+
+export async function runEodReview(sessionDate?: string): Promise<ApiResult<EODReviewSummary>> {
+  const targetDate = sessionDate ?? new Date().toISOString().slice(0, 10);
+
+  return fetchJsonOrOffline(
+    "/api/review/eod",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({ session_date: targetDate }),
+    },
+    (payload) => EODReviewSummarySchema.parse(payload),
+    () =>
+      EODReviewSummarySchema.parse({
+        ...OFFLINE_SEED_DATA.eodReview,
+        session_date: targetDate,
+      })
+  );
+}
+
+export async function fetchExtensions(
+  port?: ExtensionPort
+): Promise<ApiResult<ExtensionManifest[]>> {
+  const query = port ? `?${new URLSearchParams({ port }).toString()}` : "";
+
+  return fetchJsonOrOffline(
+    `/api/extensions${query}`,
+    { method: "GET", headers: { Accept: "application/json" } },
+    (payload) => {
+      const parsed =
+        payload !== null && typeof payload === "object" && "extensions" in payload
+          ? z.object({ extensions: ExtensionManifestSchema.array() }).strict().parse(payload)
+              .extensions
+          : ExtensionManifestSchema.array().parse(payload);
+      if (!port) {
+        offlineState.extensions = parsed;
+      }
+      return parsed;
+    },
+    () => {
+      const filtered = port
+        ? offlineState.extensions.filter((ext) => ext.port === port)
+        : offlineState.extensions;
+      return structuredClone(filtered);
+    }
+  );
+}
+
+export async function registerScorerExtension(
+  manifest: ExtensionManifest
+): Promise<ApiResult<ExtensionManifest>> {
+  const validated = ExtensionManifestSchema.parse(manifest);
+
+  const upsertExtension = (
+    list: ExtensionManifest[],
+    next: ExtensionManifest
+  ): ExtensionManifest[] => {
+    const exists = list.some((item) => item.extension_id === next.extension_id);
+    if (!exists) {
+      return [...list, next];
+    }
+    return list.map((item) => (item.extension_id === next.extension_id ? next : item));
+  };
+
+  return fetchJsonOrOffline(
+    "/api/extensions/register",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(validated),
+    },
+    (payload) => {
+      const parsed = ExtensionManifestSchema.parse(payload);
+      offlineState.extensions = upsertExtension(offlineState.extensions, parsed);
+      return parsed;
+    },
+    () => {
+      offlineState.extensions = upsertExtension(offlineState.extensions, validated);
+      return structuredClone(validated);
+    }
+  );
+}
+
+export async function fetchVisualizationOverlay(params: {
+  symbol: string;
+  timeframe?: string;
+  cardId?: string | null;
+  extensionId?: string;
+}): Promise<ApiResult<VisualizationOverlayPayload>> {
+  const timeframe = params.timeframe ?? "5m";
+  const cardId = params.cardId ?? null;
+  const extensionId = params.extensionId ?? "fastpath_payoff_band";
+
+  return fetchJsonOrOffline(
+    "/api/visualizations/overlay",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({
+        symbol: params.symbol,
+        timeframe,
+        card_id: cardId,
+        extension_id: extensionId,
+      }),
+    },
+    (payload) => {
+      const parsed = VisualizationOverlayPayloadSchema.parse(payload);
+      offlineState.visualizationOverlay = parsed;
+      return parsed;
+    },
+    () => {
+      const matchingCard = cardId
+        ? (offlineState.recommendations.find((c) => c.card_id === cardId) ?? null)
+        : (offlineState.recommendations.find((c) => c.symbol === params.symbol) ?? null);
+      const overlay = buildOfflineVisualizationOverlay({
+        symbol: params.symbol,
+        extensionId,
+        card: matchingCard,
+      });
+      offlineState.visualizationOverlay = overlay;
+      return structuredClone(overlay);
+    }
+  );
+}
+

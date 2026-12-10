@@ -1,0 +1,34 @@
+strategy_id: "vwap_rebound"
+name: "Institutional VWAP Rebound"
+version: "1.0.0"
+description: "Intraday pullback and continuation off session VWAP with institutional absorption confirmation."
+instruments:
+  - "MNQ"
+  - "MES"
+  - "QQQ"
+  - "AAPL"
+timeframes:
+  - "5m"
+  - "15m"
+quantitative_filters:
+  min_rvol: 1.1
+  vwap_relation: "near"
+  orb_window_minutes: null
+  min_atr: null
+  allowed_sessions:
+    - "rth_open"
+    - "midday"
+    - "power_hour"
+llm_criteria:
+  setup_rubric: "Identify an orderly pullback into session VWAP following an impulsive leg, showing rejection wicks or absorption at VWAP and clear room to prior intraday highs or lows."
+  invalidation_signals:
+    - "Full-bodied close through session VWAP with accelerating adverse volume"
+    - "Breakdown of higher-low or lower-high intraday swing structure"
+    - "Choppy sideways compression around VWAP with collapsing relative volume"
+  min_confidence_score: 0.70
+  require_chart_vision: false
+tags:
+  - "vwap"
+  - "pullback"
+  - "mean_reversion"
+  - "intraday"

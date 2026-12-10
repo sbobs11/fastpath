@@ -1,0 +1,32 @@
+strategy_id: "orb_breakout"
+name: "Opening Range Breakout (ORB)"
+version: "1.0.0"
+description: "15-minute RTH Opening Range Breakout seeking high-RVOL expansion aligned with session VWAP."
+instruments:
+  - "MNQ"
+  - "NQ"
+  - "SPY"
+  - "NVDA"
+timeframes:
+  - "1m"
+  - "5m"
+quantitative_filters:
+  min_rvol: 1.3
+  vwap_relation: "above"
+  orb_window_minutes: 15
+  min_atr: null
+  allowed_sessions:
+    - "rth_open"
+llm_criteria:
+  setup_rubric: "Look for decisive displacement out of the 15-minute opening range backed by relative volume >= 1.3x, price holding on the favorable side of session VWAP, and clean structural stop placement."
+  invalidation_signals:
+    - "Candle closes back inside the 15-minute opening range immediately after breakout"
+    - "Price loses session VWAP on expanding opposing volume"
+    - "Upper/lower wick rejection with stalling momentum and declining RVOL"
+  min_confidence_score: 0.65
+  require_chart_vision: true
+tags:
+  - "orb"
+  - "momentum"
+  - "rth_open"
+  - "intraday"
