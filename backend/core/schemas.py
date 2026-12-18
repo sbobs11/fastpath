@@ -17,7 +17,7 @@ ConnectionState = Literal["connected", "degraded", "disconnected", "mock"]
 TaskType = Literal["triage", "chart_vision", "eod_review"]
 LLMProviderName = Literal["gemini", "anthropic", "openai", "openrouter", "ollama", "mock"]
 RiskProfileType = Literal["personal_compounding", "prop_firm_guardrails"]
-TrailingDrawdownMode = Literal["none", "intraday_unrealized", "eod_realized"]
+TrailingDrawdownMode = Literal["none", "intraday_unrealized", "eod_realized", "static"]
 AssetClass = Literal["equity", "futures", "etf", "forex", "crypto"]
 SignalDirection = Literal["long", "short", "neutral"]
 TradeDirection = Literal["long", "short", "flat_stand_aside"]
@@ -405,3 +405,411 @@ class BatchEvaluationResponse(BaseModel):
     scorer_used: str = Field(min_length=1)
     cards: list[TradeRecommendationCard]
 
+
+# ---------------------------------------------------------------------------
+# Slice 0: Futures Contracts, Decoupled Multi-Account Envelope & Provenance
+# ---------------------------------------------------------------------------
+
+FuturesRootSymbol = Literal["MNQ", "NQ", "MES", "ES"]
+RollScheduleKind = Literal["cme_quarterly_equity_index", "nymex_monthly"]
+CurrencyCode = Literal["USD", "CAD"]
+DisplayCurrencyMode = Literal["USD_ONLY", "USD_WITH_CAD"]
+ClassicPatternId = Literal["orb_15m", "vwap_reclaim", "bull_flag"]
+SetupTimeframe = Literal["1m", "5m", "15m"]
+SetupGrade = Literal["A+", "A", "B+", "B", "PASS"]
+MarketRegimeTag = Literal[
+    "trend_expansion",
+    "range_chop",
+    "high_volatility",
+    "htf_resistance_near",
+]
+PlatformTarget = Literal[
+    "ibkr_paper",
+    "topstepx",
+    "tradovate",
+    "ninjatrader",
+    "ftmo",
+    "generic",
+]
+DailyLossMode = Literal["hard_breach", "soft_daily_pause", "personal_guardrail"]
+ExecutionConstraint = Literal["hitl_manual_only", "ibkr_paper_untransmitted"]
+AccountStage = Literal[
+    "PAPER_LEARNING",
+    "EVAL_FRESH",
+    "EVAL_NEAR_TARGET",
+    "FUNDED_NEAR_FLOOR",
+    "FUNDED_BUILDING_BUFFER",
+    "FUNDED_PAYOUT_READY",
+]
+AccountRoutingDecision = Literal[
+    "EXECUTE_MANUAL",
+    "DOWNSIZED_FOR_STATE",
+    "SKIP_CONSISTENCY_GUARD",
+    "SKIP_BUFFER_PRESERVATION",
+    "QUEUED_ROTATION_GUARD",
+    "BLOCKED_CIRCUIT_BREAKER",
+]
+PortfolioRoutingMode = Literal["single_active", "multi_account_tailored"]
+DecisionPrimitiveKind = Literal["noul", "choice", "score"]
+CatalystImpact = Literal["high", "medium"]
+
+_ACTIONABLE_ROUTING_DECISIONS: frozenset[AccountRoutingDecision] = frozenset(
+    {"EXECUTE_MANUAL", "DOWNSIZED_FOR_STATE"}
+)
+
+
+def _default_reference_r_multiples() -> list[float]:
+    return [1.5, 2.0, 3.0]
+
+
+class FuturesContractSpec(BaseModel):
+    """Canonical CME futures specification keyed by clean root symbol."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    symbol: FuturesRootSymbol
+    display_name: str = Field(min_length=1)
+    front_month_code: str | None = None
+    micro_pair_symbol: FuturesRootSymbol | None = None
+    tick_size: float = Field(gt=0.0)
+    tick_value_usd: float = Field(gt=0.0)
+    point_value_usd: float = Field(gt=0.0)
+    quote_currency: CurrencyCode = "USD"
+    roll_schedule: RollScheduleKind = "cme_quarterly_equity_index"
+
+
+DEFAULT_FUTURES_CONTRACTS: dict[FuturesRootSymbol, FuturesContractSpec] = {
+    "MNQ": FuturesContractSpec(
+        symbol="MNQ",
+        display_name="Micro E-mini Nasdaq-100",
+        front_month_code="MNQH27",
+        micro_pair_symbol=None,
+        tick_size=0.25,
+        tick_value_usd=0.50,
+        point_value_usd=2.0,
+    ),
+    "NQ": FuturesContractSpec(
+        symbol="NQ",
+        display_name="E-mini Nasdaq-100",
+        front_month_code="NQH27",
+        micro_pair_symbol="MNQ",
+        tick_size=0.25,
+        tick_value_usd=5.00,
+        point_value_usd=20.0,
+    ),
+    "MES": FuturesContractSpec(
+        symbol="MES",
+        display_name="Micro E-mini S&P 500",
+        front_month_code="MESH27",
+        micro_pair_symbol=None,
+        tick_size=0.25,
+        tick_value_usd=1.25,
+        point_value_usd=5.0,
+    ),
+    "ES": FuturesContractSpec(
+        symbol="ES",
+        display_name="E-mini S&P 500",
+        front_month_code="ESH27",
+        micro_pair_symbol="MES",
+        tick_size=0.25,
+        tick_value_usd=12.50,
+        point_value_usd=50.0,
+    ),
+}
+
+
+class OHLCVBar(BaseModel):
+    """Single closed OHLCV candlestick bar."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    timestamp_utc: datetime
+    open: float = Field(gt=0.0)
+    high: float = Field(gt=0.0)
+    low: float = Field(gt=0.0)
+    close: float = Field(gt=0.0)
+    volume: float = Field(ge=0.0)
+
+    @model_validator(mode="after")
+    def _validate_ohlc_bounds(self) -> Self:
+        if self.high < max(self.open, self.close, self.low):
+            raise ValueError("high must be >= max(open, close, low)")
+        if self.low > min(self.open, self.close, self.high):
+            raise ValueError("low must be <= min(open, close, high)")
+        return self
+
+
+class MultiTimeframeContext(BaseModel):
+    """Higher-timeframe levels rolled up deterministically from intraday bars."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    orb_15m_high: float | None = Field(default=None, gt=0.0)
+    orb_15m_low: float | None = Field(default=None, gt=0.0)
+    trend_15m: SignalDirection = "neutral"
+    trend_1h: SignalDirection = "neutral"
+    nearest_1h_resistance: float | None = Field(default=None, gt=0.0)
+    nearest_1h_support: float | None = Field(default=None, gt=0.0)
+    prior_day_high: float | None = Field(default=None, gt=0.0)
+    prior_day_low: float | None = Field(default=None, gt=0.0)
+
+
+class ScheduledCatalystWindow(BaseModel):
+    """Scheduled macro news event window used for blackout gating."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    event_id: str = Field(min_length=1)
+    label: str = Field(min_length=1)
+    release_at_utc: datetime
+    impact: CatalystImpact = "high"
+
+
+class TradeSetup(BaseModel):
+    """Account-agnostic market setup emitted once per qualified bar close."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    setup_id: str = Field(min_length=1)
+    proof_id: str = Field(min_length=1)
+    evaluated_at_utc: datetime
+    symbol: FuturesRootSymbol
+    front_month_code: str | None = None
+    timeframe: SetupTimeframe
+    pattern_id: ClassicPatternId
+    direction: TradeDirection
+    entry_zone_low: float = Field(gt=0.0)
+    entry_zone_high: float = Field(gt=0.0)
+    reference_entry_price: float = Field(gt=0.0)
+    structural_stop_price: float = Field(gt=0.0)
+    stop_distance_points: float = Field(gt=0.0)
+    stop_ticks: int = Field(ge=1)
+    reference_r_multiples: list[float] = Field(
+        default_factory=_default_reference_r_multiples,
+        min_length=1,
+    )
+    setup_grade: SetupGrade
+    calibrated_probability: float = Field(ge=0.0, le=1.0)
+    regime_tag: MarketRegimeTag
+    htf_context: MultiTimeframeContext | None = None
+    thesis_summary: str = Field(min_length=1)
+    bear_risks: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_entry_zone(self) -> Self:
+        if self.entry_zone_low > self.entry_zone_high:
+            raise ValueError("entry_zone_low must be <= entry_zone_high")
+        return self
+
+
+class ScalingTier(BaseModel):
+    """Prop-firm contract scaling ladder tier keyed by profit buffer."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    min_profit_buffer_usd: float = Field(ge=0.0)
+    max_micro_contracts: int = Field(ge=1)
+    max_mini_contracts: int = Field(ge=0)
+
+
+class RuleProfile(BaseModel):
+    """Immutable declarative rulebook for a prop firm or personal account type."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    profile_id: str = Field(min_length=1)
+    firm_name: str = Field(min_length=1)
+    display_name: str = Field(min_length=1)
+    profile_type: RiskProfileType
+    platform_target: PlatformTarget = "topstepx"
+    account_currency: CurrencyCode = "USD"
+    starting_equity_usd: float = Field(gt=0.0)
+    trailing_drawdown_mode: TrailingDrawdownMode = "eod_realized"
+    max_trailing_drawdown_usd: float | None = Field(default=None, gt=0.0)
+    drawdown_lock_equity_usd: float | None = Field(default=None, gt=0.0)
+    max_daily_loss_usd: float = Field(gt=0.0)
+    daily_loss_mode: DailyLossMode = "soft_daily_pause"
+    profit_target_usd: float | None = Field(default=None, gt=0.0)
+    consistency_cap_pct: float | None = Field(default=None, gt=0.0, le=100.0)
+    default_risk_per_trade_usd: float = Field(default=150.0, gt=0.0)
+    min_reward_to_risk: float = Field(default=1.2, ge=0.5)
+    min_contracts: int = Field(default=1, ge=1)
+    max_micro_contracts: int = Field(default=10, ge=1)
+    max_mini_contracts: int = Field(default=2, ge=0)
+    max_concurrent_positions: int = Field(default=1, ge=1)
+    scaling_tiers: list[ScalingTier] = Field(default_factory=list)
+    mandatory_flatten_time_et: str | None = "16:45"
+    news_blackout_minutes: int = Field(default=0, ge=0)
+    execution_constraint: ExecutionConstraint = "hitl_manual_only"
+
+    @model_validator(mode="after")
+    def _validate_prop_firm_drawdown(self) -> Self:
+        if self.profile_type == "prop_firm_guardrails":
+            if self.max_trailing_drawdown_usd is None:
+                raise ValueError(
+                    "max_trailing_drawdown_usd is required for prop_firm_guardrails profiles"
+                )
+            if self.trailing_drawdown_mode == "none":
+                raise ValueError(
+                    "trailing_drawdown_mode cannot be 'none' for prop_firm_guardrails profiles"
+                )
+        return self
+
+
+class AccountState(BaseModel):
+    """Live per-account snapshot paired with a RuleProfile during evaluation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    account_id: str = Field(min_length=1)
+    label: str = Field(min_length=1)
+    rule_profile_id: str = Field(min_length=1)
+    account_stage: AccountStage = "EVAL_FRESH"
+    enabled_for_scanning: bool = True
+    priority_rank: int = Field(default=1, ge=1)
+    current_balance_usd: float = Field(gt=0.0)
+    high_water_mark_usd: float = Field(gt=0.0)
+    realized_daily_pnl_usd: float = 0.0
+    unrealized_open_pnl_usd: float = 0.0
+    distance_to_drawdown_floor_usd: float
+    remaining_daily_loss_usd: float
+    remaining_to_target_usd: float | None = None
+    risk_per_trade_override_usd: float | None = Field(default=None, gt=0.0)
+    display_currency: DisplayCurrencyMode = "USD_WITH_CAD"
+    fx_rate_to_account: float = Field(default=1.0, gt=0.0)
+    fx_usd_to_cad_display: float = Field(default=1.38, gt=0.0)
+    open_positions_count: int = Field(default=0, ge=0)
+    trades_taken_today: int = Field(default=0, ge=0)
+    last_routed_setup_at_utc: datetime | None = None
+
+
+class PortfolioRoutingPolicy(BaseModel):
+    """Correlated-risk and rotation queue policy across active accounts."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: PortfolioRoutingMode = "single_active"
+    max_correlated_accounts_per_setup: int = Field(default=1, ge=1)
+    max_portfolio_dollar_risk_usd: float | None = Field(default=None, gt=0.0)
+    enable_rotation_queue: bool = False
+
+
+class TailoredOrderPlan(BaseModel):
+    """Account-specific HITL plan derived from one TradeSetup and AccountState."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    plan_id: str = Field(min_length=1)
+    setup_id: str = Field(min_length=1)
+    account_id: str = Field(min_length=1)
+    account_label: str = Field(min_length=1)
+    account_stage: AccountStage
+    routing_decision: AccountRoutingDecision
+    suitability_score: float = Field(ge=0.0, le=1.0)
+    hitl_locked: Literal[True] = True
+    execution_symbol: FuturesRootSymbol
+    downshifted_from_symbol: FuturesRootSymbol | None = None
+    recommended_contracts: int = Field(ge=0)
+    entry_price: float = Field(gt=0.0)
+    stop_loss_price: float = Field(gt=0.0)
+    take_profit_price: float = Field(gt=0.0)
+    stop_ticks: int = Field(ge=1)
+    target_ticks: int = Field(ge=1)
+    applied_r_multiple: float = Field(gt=0.0)
+    dollar_risk_usd: float = Field(ge=0.0)
+    projected_reward_usd: float = Field(ge=0.0)
+    pct_of_dd_floor_risked: float = Field(ge=0.0)
+    post_stop_daily_buffer_usd: float
+    post_stop_dd_buffer_usd: float
+    tailoring_rationale: str = Field(min_length=1)
+    order_ticket_draft: OrderTicketDraft | None = None
+
+    @model_validator(mode="after")
+    def _validate_hitl_routing_consistency(self) -> Self:
+        if self.routing_decision in _ACTIONABLE_ROUTING_DECISIONS:
+            if self.recommended_contracts < 1:
+                raise ValueError(
+                    "recommended_contracts must be >= 1 for actionable routing decisions"
+                )
+        else:
+            if self.recommended_contracts != 0:
+                raise ValueError(
+                    "recommended_contracts must be 0 for non-actionable routing decisions"
+                )
+            if self.dollar_risk_usd != 0.0:
+                raise ValueError(
+                    "dollar_risk_usd must be 0.0 for non-actionable routing decisions"
+                )
+            if self.order_ticket_draft is not None:
+                raise ValueError(
+                    "order_ticket_draft must be None for non-actionable routing decisions"
+                )
+        return self
+
+
+class SetupEvaluationEnvelope(BaseModel):
+    """Unified output uniting one TradeSetup with 1-to-N TailoredOrderPlans."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    envelope_id: str = Field(min_length=1)
+    evaluated_at_utc: datetime
+    setup: TradeSetup
+    routing_policy: PortfolioRoutingPolicy
+    account_plans: list[TailoredOrderPlan] = Field(min_length=1)
+    portfolio_warnings: list[str] = Field(default_factory=list)
+
+
+class DecisionQuestion(BaseModel):
+    """Typed System 1 decision primitive (Noul, Choice, or Score)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    question_id: str = Field(min_length=1)
+    kind: DecisionPrimitiveKind
+    prompt: str = Field(min_length=1)
+    options: list[str] = Field(default_factory=list)
+
+
+class DecisionAnswer(BaseModel):
+    """Calibrated response returned by a Stage 1 DecisionEngine driver."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    question_id: str = Field(min_length=1)
+    kind: DecisionPrimitiveKind
+    probability_true: float | None = Field(default=None, ge=0.0, le=1.0)
+    selected_option: str | None = None
+    option_probabilities: dict[str, float] = Field(default_factory=dict)
+    continuous_score: float | None = None
+    confidence: float = Field(ge=0.0, le=1.0)
+
+
+class DecisionBatchResult(BaseModel):
+    """Aggregated result and telemetry from a single Stage 1 DecisionEngine call."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider_used: str = Field(min_length=1)
+    latency_ms: float = Field(ge=0.0)
+    input_tokens: int = Field(default=0, ge=0)
+    answers: list[DecisionAnswer]
+
+
+class ProvenanceRecord(BaseModel):
+    """Immutable evidence ledger entry fetched separately via GET /api/proof/{proof_id}."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    proof_id: str = Field(min_length=1)
+    created_at_utc: datetime
+    symbol: FuturesRootSymbol
+    timeframe: str = Field(min_length=1)
+    pattern_id: ClassicPatternId
+    input_bars: list[OHLCVBar] = Field(min_length=1)
+    stage0_passed: bool
+    stage0_trace: str = Field(min_length=1)
+    stage1_decision: DecisionBatchResult | None = None
+    stage2_prompt_sha256: str | None = None
+    tokens_spent: int = Field(default=0, ge=0)
+    account_evaluation_traces: list[str] = Field(default_factory=list)

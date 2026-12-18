@@ -2,183 +2,137 @@
 
 ## Goal Description
 
-Refactor the project into **FastPath** (GitHub: `https://github.com/sbobs11/fastpath`, by **Rockson Probabilities**)—an open, web-based + CLI/MCP/Slack **day-trading and swing-trading pattern analysis, risk-math, and human-in-the-loop (HITL) paper/order-staging co-pilot** delivered through **thin, TDD-first vertical slices** that reach a minimally usable, educational IBKR Paper tool as early as possible.
-
----
-
-## User Review Required
+Build **FastPath** (by **Rockson Probabilities**) as a calm, minimalist, web-first **human-in-the-loop (HITL) CME intraday futures co-pilot**—initially focused on **`MNQ` / `NQ`** (plus **`MES` / `ES`**)—using a **Verdict Watchman (`Live Watch` | `Configure`)** workflow that runs **account-agnostic setup detection once per bar close (`SetupEngine`)** and **deterministically tailors recommendations across `1` account in V1 or `N` simultaneous prop/personal accounts in Phase 2 (`AccountEvaluator`)**.
 
 > [!IMPORTANT]
-> **Active HITL Non-Execution Preserved (`Slices 0–5`):** In accordance with repository safety governance ([`AGENTS.md`](../AGENTS.md) and [`hitl-safety.md`](../.agents/rules/hitl-safety.md)), all active slices remain **100% HITL Non-Executing** (`hitl_locked = True`, `auto_execute = False`, IBKR Paper `transmit = False` on `DU...` accounts only). The pathway to future automated execution is documented strictly under **Future Considerations (Section 6.4)** and requires an explicit governance rule amendment before any live-order code is ever introduced.
+> **Active HITL Non-Execution Governance:** In accordance with [`AGENTS.md`](../AGENTS.md) and [`hitl-safety.md`](../.agents/rules/hitl-safety.md), FastPath **never** submits, routes, or transmits live orders from any local server or cloud host (`hitl_locked = True`, `execution_mode = "NON_EXECUTING_DRAFT"`, `auto_execute = False`, IBKR Paper `DU...` `transmit = False`). All plans are copied manually into TopstepX, Tradovate, NinjaTrader, or staged untransmitted into IBKR Paper.
 
 ---
 
-## 1. User Personas & Validated Use-Case Matrix
+## 1. Focused Product Wedge & Core UX Decisions
 
-### Core Personas
-1. **P1 — The Learning Day Trader ("Alex" · IBKR Paper Educator):** Learning classic price-action patterns and the IBKR ecosystem; wants zero-config pattern detection on real/replayable candles, transparent math, and safe staging into an IBKR Paper (`DU...`) account.
-2. **P2 — The Disciplined Intraday / Prop Trader ("Maya" · Fast Triage & Guardrails):** Trades 1–3 repeatable intraday setups (`1m`–`15m`); needs `< 3s` alert triage, adversarial Bear counter-arguments against FOMO, hard daily-loss/trailing-drawdown circuit breakers, and Slack/Web notifications.
-3. **P3 — The Part-Time Swing Trader ("Jordan" · Pre-Market / EOD Scanner):** Scans 15–30 daily/4h tickers outside market hours; needs fast watchlist ranking down to the Top-3 setups, earnings/macro risk checks, and multi-day structural brackets.
-4. **P4 — The Quant / AI Builder ("Sam" · CLI, Backtest & MCP Tinkerer):** Runs batch historical replays, checks Brier probability calibration, swaps cloud vs. local Ollama/vLLM models, and drives FastPath from scripts or AI coding harnesses.
-
-### Validated Use Cases Against FastPath Slices
-
-| ID | Use Case | Persona | Validated Delivery Slice |
-| :--- | :--- | :--- | :--- |
-| **UC-1** | Enter a ticker (`SPY` / `MNQ`) with **zero config** and see if a classic pattern (15m ORB) is present on OHLCV bars with exact entry, stop, `2R/3R` targets, and size. | P1, P2 | **Slice 1** |
-| **UC-2** | Click **`View Proof & Sources`** (or `./fastpath proof <id>`) as a **separate action** to audit exact input candles, timestamps, formulas, headlines, and model prompts for any result. | P1, P2, P3, P4 | **Slice 1** *(all actions thereafter)* |
-| **UC-3** | Pick from a **pre-configured list of classic day/swing patterns** (ORB, VWAP Reclaim, Bull/Bear Flag, Gap-and-Go, Daily 20-EMA Pullback) and see educational detection criteria. | P1, P2, P3 | **Slice 2** |
-| **UC-4** | Read live **IBKR Paper (`DU...`)** equity/PnL and stage an **untransmitted (`transmit=False`)** bracket order into TWS / IBKR Gateway for manual review. | P1, P2, P3 | **Slice 2** |
-| **UC-5** | Sub-second **System 1 (`DecisionEngine`)** triage gate vetoes noisy/headline-contaminated alerts in `< 500ms` without burning System 2 LLM tokens. | P2, P4 | **Slice 3** |
-| **UC-6** | **System 2 (`ReasoningEngine`)** runs an adversarial **Bear Critique** (*top reasons NOT to take this trade*) + Gate 3 Policy Judge before human staging, on **cloud or local (Ollama/vLLM)** models. | P2, P3 | **Slice 3** |
-| **UC-7** | Run a **point-in-time historical backtest / bar simulation** of a classic pattern across N days of bars (zero lookahead) to inspect Win Rate, Expectancy (`R`), Max Drawdown, and per-trade proofs. | P1, P2, P4 | **Slice 4** |
-| **UC-8** | Rank a **20–30 ticker Swing Watchlist** via System 1 and run multi-analyst (Technical + Macro + Fundamentals/Earnings) Bull vs. Bear debate on the Top-3 candidates. | P3, P4 | **Slice 4** |
-| **UC-9** | Receive interactive setup cards in **Slack**, click `[View Proof]` in-thread or `[Stage to IBKR Paper]`, and trigger `/fastpath` slash commands. | P2, P3 | **Slice 5** |
-| **UC-10** | Drive pattern detection, risk checks, backtests, and proofs headlessly via `./fastpath --json` CLI or inbound MCP (`./fastpath mcp-serve`). | P4 | **Slice 0–4** |
+1. **Primary Persona (V1–Phase 2 Core):** **Disciplined Intraday Futures Trader (Learning & Prop Accounts)** — starting on a single account (`IBKR Paper` or 1 prop evaluation), scaling natively to multiple prop accounts (`Topstep`, `My Funded Futures`, `Bulenox`, `FTMO`) without blind copy-trading.
+2. **Primary Instruments:** Clean CME root symbols **`MNQ`** / **`NQ`** (primary focus) and **`MES`** / **`ES`**. Futures do **not** use options lettering (`C`/`P`/strikes); quarterly delivery-month codes (`H`/`M`/`U`/`Z` + year, e.g., `H27` for March 2027) are stored purely as metadata (`front_month_code`) for rollover checks and broker ticket export.
+3. **Currency Handling (Canadian Trader Lens):** All CME contracts and US futures prop firms settle strictly in `USD`, so all internal sizing math stays in native **`USD`**. The header/config offers an optional **`USD + ≈ CAD`** display toggle (cached daily `USD/CAD` rate). Native `CAD`-base brokerage sizing (`account_currency = "CAD"`, `fx_rate_to_account`) is preserved as a schema seam for future personal accounts.
+4. **Ambient Two-View UX (`Verdict Watchman`):**
+   - **`Live Watch`:** Prominent live **`ET` exchange clock** + bar-close countdown, explicit **`Pause` / `Resume Live`** toggle, unmistakable **`MNQ · 5m`** scope badge, serene *Armed & Watching* state, and the minimalist **Verdict Card** triggered only on `>= Grade A` (or `A+`) closes—with token/hash/bar details tucked inside the **`Proof`** modal.
+   - **`Configure`:** Dedicated setup page for market scope, granularity (`1m` / `5m` / `15m`), `15m`/`1h` HTF context, alert channels (Browser Push + Outbound Slack/Discord Webhook), AI model routing (env var names only), and declarative prop-firm YAML rule sets.
+5. **Cloud + Local Persistence & AI Stack:**
+   - **Database:** `SQLAlchemy 2.0` supporting local `SQLite` (`:memory:` / file) for offline dev & `pytest` and **Supabase PostgreSQL** (`postgresql+psycopg`) + Auth + Realtime for hosted web deployment (paired with static SPA hosting on Cloudflare Pages / Vercel and a thin Python FastAPI container).
+   - **3-Stage Cost-Aware AI Pipeline:** Stage 0 pure Python (`< 2 ms`, `0` tokens) → Stage 1 **`DecisionEngine`** (`typesafe/jev-1.14` via OpenRouter, local `NeoHorse-Jev-4B`, fast LLM JSON fallback, or offline stub; `< 300 ms`, `0` output tokens) → Stage 2 **Adversarial Bear Critique** (`LiteLLMGateway`, cloud or local `Ollama`/`vLLM`, escalated setups only).
 
 ---
 
-## 2. Key Architectural Decisions Resolved
+## 2. Core Multi-Account Separation & Module Interfaces
 
-1. **Cloud + Local/On-Prem AI Supported Immediately (`DecisionEngine` + `ReasoningEngine`):**
-   - Supporting both cloud and local right away is *simpler* than retrofitting because both speak HTTP JSON (`api_base` + `api_key_env_var`).
-   - **`DecisionEngine` (System 1 — `Noul` / `Choice` / `Score`):** Ships with 4 swappable backends: (a) `JevCloudAdapter` (`api.typesafe.ai/v1/systemone` or OpenRouter `typesafe/jev-1.14`), (b) `LocalOpenDecisionAdapter` (`api_base` pointing to local vLLM/SGLang decision models like `NeoHorse-Jev-4B`), (c) `LiteLLMStructuredDecisionFallback` (cloud Flash/Haiku or local `ollama/...` single-pass JSON schema), and (d) `OfflineQuantDecisionStub` (`< 1ms` zero-network fallback).
-   - **`ReasoningEngine` (System 2 — Adversarial Synthesis & Debate):** Wraps [`LiteLLMGateway`](../backend/ai/gateway.py) supporting Gemini, Anthropic, OpenAI, OpenRouter, and local **Ollama / vLLM** endpoints via `api_base`.
-2. **Python 3.12+ (Not Rust) for Core Backend:**
-   - End-to-end latency is dominated by broker/data I/O and AI inference (`150ms–3,000ms`), whereas Python indicator/risk math runs in `< 1ms` (backed by Rust-powered `pydantic-core` and C/Rust SIMD kernels when using `numpy`/`polars`). Keeping Python preserves instant velocity across IBKR APIs and ML tooling, while [`SubprocessCLIScorerPlugin`](../backend/extensions/scorers.py) / `PyO3` leaves a zero-refactor door open if a future tick-level backtest kernel ever wants Rust.
-3. **Separate On-Demand Proof & Provenance Ledger (`ProvenanceRecord`):**
-   - Every operation persists an immutable `ProvenanceRecord` (`proof_id`) in SQLite `provenance_ledger` and returns **only** `proof_id` on the primary response payload (keeping primary UI cards fast and uncluttered). Calling `GET /api/proof/{proof_id}` or `./fastpath proof <proof_id>` retrieves the full evidence chain: raw input OHLCV bars & timestamps, indicator calculations, external source URLs/headlines, exact model prompts + SHA-256 hashes, System 1 calibrated probabilities, System 2 Bull/Bear transcript, and [`RiskEngine`](../backend/core/risk_engine.py) step-by-step sizing math.
-4. **Shared-Code Point-in-Time Backtesting & Simulation:**
-   - Backtesting reuses the **exact** `ClassicPatternDetector` + `quant_context.py` + `RiskEngine` code path over sliding historical slices `bars[:t]` (preventing lookahead bias and live-vs-backtest drift), simulating bracket fills on `bars[t+1:]` with configurable slippage and conservative stop-first tie-breaking when both stop and target touch within the same bar.
+Signal detection and execution sizing are **strictly separated** from Slice 0 onward so scaling from 1 account (V1) to N simultaneous prop accounts (Phase 2) requires **zero refactor** to setup detectors, AI prompts, or database tables:
 
----
+```python
+# backend/core/setup_engine.py (Account-Agnostic, Runs 1x per Bar Close)
+class SetupEngine(Protocol):
+    async def evaluate_bar_close(
+        self,
+        *,
+        bars: Sequence[OHLCVBar],
+        clock_utc: datetime,
+        strategy: StrategyDefinition,
+    ) -> TradeSetup | None:
+        """Emit pure TradeSetup (no qty, no dollar stops, no account rules) or None."""
 
-## 3. System Architecture & Proof Flow (`FastPath`)
-
-```mermaid
-flowchart TD
-    Inputs["Inputs: Ticker / OHLCV Bars / TradingView Webhook / 20-Ticker Swing List"]
-    Patterns["Stage 0 (Deterministic Python): ClassicPatternDetector + QuantContext (ORB, VWAP Reclaim, Flag, Gap-and-Go, 20-EMA Swing)"]
-    Sys1["Stage 1 (System 1 DecisionEngine < 500ms): Atomic Nouls + Rubric Score + Anchor Choice (Cloud Jev / Fast LLM / Local vLLM-Ollama)"]
-    Sys2["Stage 2 (System 2 ReasoningEngine): Intraday Fast (< 3-5s) OR Swing Deep Multi-Analyst Bull vs Bear Debate"]
-    Judge["Stage 3 (System 1 Policy Judge + Deterministic RiskEngine): Bracket Geometry + Position Size + Drawdown Breakers"]
-    Surfaces["Outputs: Web Cockpit + IBKR Paper (DU..., transmit=False) + Slack Interactive Card + ./fastpath CLI & MCP"]
-    Proof[("Immutable SQLite ProvenanceLedger: Separate GET /api/proof/{proof_id} & ./fastpath proof <id>")]
-
-    Inputs --> Patterns --> Sys1
-    Sys1 -->|"Vetoed (< 500ms, 0 Sys2 tokens)"| Surfaces
-    Sys1 -->|"Escalated"| Sys2 --> Judge --> Surfaces
-    Patterns -.->|"Bars + Formulas"| Proof
-    Sys1 -.->|"Questions + Calibrated p"| Proof
-    Sys2 -.->|"Role Prompts + Debate"| Proof
-    Judge -.->|"Sizing & Policy Audit"| Proof
+# backend/core/account_evaluator.py (State-Aware 1 -> N Fan-Out, 0 Extra AI Tokens)
+class AccountEvaluator(Protocol):
+    def evaluate_portfolio(
+        self,
+        *,
+        setup: TradeSetup,
+        accounts: Sequence[tuple[RuleProfile, AccountState]],
+        routing_policy: PortfolioRoutingPolicy,
+    ) -> SetupEvaluationEnvelope:
+        """Tailor 1 TradeSetup across [1..N] accounts and emit list[TailoredOrderPlan]."""
 ```
 
+*(Existing `RiskEngine` sizing and circuit-breaker invariants in [`.agents/rules/strategy-schema.md`](../.agents/rules/strategy-schema.md) remain preserved and reused inside `AccountEvaluator`.)*
+
+### V1 Single-Account vs. Phase 2 Multi-Account Boundary
+
+| Boundary | Locked In Now (Slice 0–1) | V1 Runtime Mode | Phase 2 Activation (Slice 4) |
+| :--- | :--- | :--- | :--- |
+| **`TradeSetup`** | Frozen Pydantic/Zod model with `entry_zone`, `structural_stop_price`, `stop_distance_points`, `stop_ticks`, `reference_r_multiples`, `setup_grade`, `calibrated_probability`, `regime_tag`, `bear_risks`. | Emits 1 setup per qualified `MNQ` bar close. | Unchanged. |
+| **`RuleProfile` + `AccountState`** | Two-layer contract: immutable firm/platform `RuleProfile` YAML + live `AccountState` (`account_stage`, balance, HWM, distance to DD floor, remaining daily allowance, target progress). | 1 active account row (`PAPER_LEARNING` or 1 prop account preset). | N rows spanning Topstep, MFFU, Bulenox, FTMO, and personal accounts. |
+| **`PortfolioRoutingPolicy`** | Passed to `AccountEvaluator.evaluate_portfolio(...)` with `mode`, `max_correlated_accounts_per_setup`, `max_portfolio_dollar_risk_usd`, and rotation queue fields. | Stubbed as `PortfolioRoutingPolicy(mode="single_active")`. | Enforces correlated-risk limits + round-robin/priority **Account Rotation Queue** across sequential intraday setups. |
+| **`TailoredOrderPlan` & Matrix** | Output is always `list[TailoredOrderPlan]` with `routing_decision` (`EXECUTE_MANUAL | DOWNSIZED | SKIP | QUEUED_NEXT`), `suitability_score`, `applied_r_multiple`, `dollar_risk_usd`, and `pct_of_dd_floor_risked`. | Single Verdict Card renders `plans[0]` cleanly; supports single-account `EVAL_NEAR_TARGET` downsizing immediately. | Verdict Card expands to the side-by-side **Multi-Account Matrix** with per-account Copy Bracket actions. |
+
 ---
 
-## 4. Refactored TDD-First Vertical-Slice Roadmap (Minimally Usable First)
+## 3. TDD-First Vertical-Slice Roadmap
 
 > [!NOTE]
-> **Existing Baseline Leveraged:** Baseline FastAPI app, SQLite ORM, [`RiskEngine`](../backend/core/risk_engine.py), [`ExtensionRegistry`](../backend/extensions/registry.py), MCP server, `./fastpath` CLI, and React/Tailwind v4 scaffold are verified passing (`33` backend + `10` frontend tests). Each vertical slice below starts with **`[TEST-FIRST]`** golden-fixture tests and delivers an immediately runnable, user-testable increment.
+> **Existing Baseline Preserved:** FastAPI app, SQLite ORM, [`RiskEngine`](../backend/core/risk_engine.py), [`ExtensionRegistry`](../backend/extensions/registry.py), MCP server, `./fastpath` CLI, and React/Tailwind v4 scaffold are present at commit `6a6c1b7`. Every slice below begins with **`[TEST-FIRST]`** deterministic tests.
 
----
-
-### Slice 0: `FastPath` Contract Envelope & Golden TDD Fixture Corpus
-- **Goal:** Freeze additive schemas (`OHLCVBar`, `ProvenanceRecord`, `DecisionQuestion`) so Slices 1–5 require zero breaking DB/contract migrations; commit golden OHLCV + headline fixtures.
+### Slice 0: Token-Saving Tooling & `1 -> N` Schema/DB Envelope
+- **Goal:** Eliminate repetitive LLM rework and freeze the `1 -> N` contracts and SQLAlchemy tables once.
 - **`[TEST-FIRST]` Tasks:**
-  - `backend/tests/unit/test_contract_parity.py`: validates golden JSON fixtures (`intraday_spy_orb_bars.json`, `intraday_mnq_fomc_trap.json`, `swing_nvda_pullback_bars.json`) across both Pydantic v2 and Vitest Zod `.strict()`.
+  - `backend/tests/unit/test_contract_parity.py`: validates golden `MNQ` / `MES` JSON fixtures and strict Pydantic ↔ Zod parity for `TradeSetup`, `RuleProfile`, `AccountState`, `TailoredOrderPlan`, `SetupEvaluationEnvelope`, and `ProvenanceRecord`.
 - **Changes:**
-  - #### [MODIFY] [`schemas.py`](../backend/core/schemas.py), [`contracts.ts`](../frontend/src/types/contracts.ts) & [`models.py`](../backend/db/models.py)
-    - Add `OHLCVBar`, `ClassicPatternId`, `PatternDetectionResult`, `ProvenanceRecord` (`ProvenanceRow` table), `DecisionQuestion` (`Noul`/`Choice`/`Score`), `DecisionBatchResult`, and additive Bear-critique / `proof_id` / `entry_zone` / `setup_grade` fields on [`TradeRecommendationCard`](../backend/core/schemas.py#L256-L280).
+  - #### [NEW] `scripts/check_contract_parity.py`, `scripts/gen_futures_fixtures.py`, & `make verify-quiet`
+    - Automated `< 0.2s` Pydantic ↔ Zod schema diff, deterministic 5m `MNQ` / `MES` OHLCV fixture generator (ORB breakout, wick trap, wide ATR stop), and failure-focused verification output.
+  - #### [MODIFY] [`schemas.py`](../backend/core/schemas.py), [`contracts.ts`](../frontend/src/types/contracts.ts), [`models.py`](../backend/db/models.py), & [`session.py`](../backend/db/session.py)
+    - Add `FuturesContractSpec` (root symbol `"MNQ" | "NQ" | "MES" | "ES"` + optional `front_month_code`), `OHLCVBar`, `TradeSetup`, `RuleProfile`, `AccountState` (`account_stage` enum), `PortfolioRoutingPolicy`, `TailoredOrderPlan`, `SetupEvaluationEnvelope`, `ProvenanceRecord`, and additive compatibility with `AccountRiskProfile` / `AccountSnapshot`.
+    - Add ORM tables `accounts`, `trade_setups`, `tailored_order_plans` (1-to-N FK), and `provenance_ledger` with `postgresql+psycopg` Supabase support alongside SQLite.
 
----
-
-### Slice 1: Minimally Usable "Steel Thread" (Zero-Config 15m ORB Detector + Deterministic Bracket + Separate Proof Action)
-- **Goal:** Fastest path to a genuinely useful, educational tool with **zero configuration clutter**: input **one symbol** (`SPY`, `MNQ`, `NVDA`) → detect **15m Opening Range Breakout** on actual 5m OHLCV bars → output plain-English pattern walkthrough + exact paper bracket (`entry_zone`, structural stop, `2R/3R` targets, share/contract count) + separate **`View Proof & Sources`** retrieval.
+### Slice 1: Steel-Thread Verdict Watchman (`MNQ` 15m ORB + Single-Account `AccountEvaluator` + `Live Watch | Configure`)
+- **Goal:** Ship the complete, usable minimalist web app for **1 active account** (`IBKR Paper` or 1 prop firm preset) with zero AI key required to test.
 - **`[TEST-FIRST]` Tasks:**
-  - `backend/tests/unit/test_pattern_orb_and_quant.py`: tests exact 15m ORB high/low extraction, breakout candle confirmation, RVOL/VWAP filter, false-breakout rejection, deterministic bracket geometry, and `ProvenanceRecord` creation.
-  - `backend/tests/integration/test_proof_endpoint.py`: asserts primary evaluation returns `proof_id` and `GET /api/proof/{proof_id}` (and `./fastpath proof <proof_id> --json`) returns the exact input bars, timestamps, and formula breakdown.
+  - `backend/tests/unit/test_setup_engine_orb.py`: tests exact 15m ORB extraction, RVOL/VWAP confirmation, `15m`/`1h` HTF context rollup, and proves `TradeSetup` contains **zero** contract quantities or dollar-risk fields.
+  - `backend/tests/unit/test_account_evaluator_single.py`: tests drawdown floor lock, daily loss breaker, `NQ → MNQ` Micro auto-downshift, `EVAL_NEAR_TARGET` consistency-cap downsizing, and `PortfolioRoutingPolicy(mode="single_active")`.
+  - `backend/tests/integration/test_proof_and_yaml_api.py`: tests `POST /api/evaluate-close`, `GET /api/proof/{proof_id}`, and strict YAML prop-rule validation rejecting credential keys.
 - **Changes:**
-  - #### [NEW] `backend/core/patterns.py` & `backend/core/quant_context.py`
-    - Deterministic `detect_orb_15m(bars)` + `finalize_bracket_geometry(...)` (zero LLM math).
-  - #### [NEW] `backend/api/routes/proof.py` (`GET /api/proof/{proof_id}`) & `POST /api/quick-scan`
-    - Zero-config endpoint (`{"symbol": "SPY"}`) using fixed `orb_breakout` + default \$50k paper guardrails, logging every input bar and formula step to `ProvenanceRow`.
-  - #### [MODIFY] `frontend/src/App.tsx` + [NEW] `frontend/src/components/QuickPatternScanner.tsx` & `ProofInspectorModal.tsx`
-    - Focused top-of-page **Quick Pattern Scan** bar (`#input-quick-symbol`, `#btn-quick-scan`) + separate **`View Proof & Sources`** (`#btn-view-proof-${card_id}`) drawer/modal.
+  - #### [NEW] `backend/core/patterns.py`, `backend/core/setup_engine.py`, `backend/core/account_evaluator.py`, & `backend/api/routes/proof.py`
+  - #### [NEW] `strategies/presets/prop_topstep_50k.yaml`, `prop_mffu_50k.yaml`, `prop_bulenox_50k.yaml`, `ibkr_paper_learning.yaml`
+  - #### [MODIFY] [`App.tsx`](../frontend/src/App.tsx) + [NEW] `LiveWatchView.tsx`, `ConfigureView.tsx`, `ProofModal.tsx`, `HistoryModal.tsx`
+    - Matches the approved [`fastpath_verdict_watchman.html`](../docs/ARCHITECTURE.md) design: prominent `ET` clock + countdown, `Pause`/`Resume Live`, clean **`MNQ · 5m`** badge, Armed resting card, single-account Verdict Card, `USD + ≈ CAD` toggle, and YAML prop-rule editor.
 
----
-
-### Slice 2: IBKR Paper Mode (`DU...`, `transmit=False`) + Pre-Configured Classic Pattern Library
-- **Goal:** Bring educational pattern detection directly into **IBKR Paper Mode** and expand from 1 fixed pattern to a **5-Pattern Classic Dropdown** (still zero YAML writing required).
+### Slice 2: Stage 1 Jev `DecisionEngine` + Stage 2 Bear Critique + Classic Setup Pack + Alerts
+- **Goal:** Add sub-300ms contextual triage (`Jev 1.14` / local `NeoHorse-Jev-4B` / Flash fallback), concise adversarial Bear risks, 2 additional classic setups, and Grade-gated notifications.
 - **`[TEST-FIRST]` Tasks:**
-  - `backend/tests/unit/test_classic_pattern_catalog.py`: golden-bar positive & negative detection tests for all 5 classic patterns (**15m ORB**, **VWAP Reclaim**, **Bull/Bear Flag Pullback**, **Morning Gap-and-Go**, **Daily 20-EMA Swing Pullback**).
-  - `backend/tests/unit/test_ibkr_paper_adapter.py`: recorded IBKR Client Portal / TWS Paper cassette tests enforcing: (a) hard rejection (`HITLViolationError`) if account ID does not start with paper prefix `DU`, (b) `transmit=False` on all staged bracket payloads, and (c) seamless paper-sim fallback when local IBKR Gateway is offline.
+  - `backend/tests/unit/test_decision_engine_and_short_circuit.py`: proves Stage 1 `Noul` wick-trap veto skips Stage 2 (`call_count == 0`) and records calibrated `p` in `ProvenanceRecord`.
+  - `backend/tests/unit/test_notifications.py`: tests Grade filter (`A+` vs. `>= A`) and outbound Slack/Discord webhook payload formatting.
 - **Changes:**
-  - #### [NEW] `backend/adapters/ibkr_paper.py` (`IBKRPaperBrokerAdapter(BrokerAdapter)`)
-    - Reads paper `DU...` equity/positions/PnL, fetches intraday/daily bars when connected, and stages **untransmitted** parent+bracket child drafts (`transmit=False`, `execution_mode="NON_EXECUTING_DRAFT"`), recording IBKR contract/conid metadata into `ProvenanceRecord`.
-  - #### [MODIFY] `backend/core/patterns.py` & `strategies/presets/*.yaml`
-    - Implement detectors + plain-English educational "What to Look For / Classic Traps" cards for all 5 pre-configured patterns.
+  - #### [NEW] `backend/ai/decision_engine.py`, `backend/extensions/notifications.py`, & `./fastpath dev scaffold-pattern`
+  - #### [MODIFY] `backend/core/patterns.py` (add `VWAP Reclaim` & `Bull Flag`) and `Configure` AI/alerts controls.
 
----
-
-### Slice 3: System 1 (`DecisionEngine`) Triage Gate + System 2 Adversarial Bear Check (Cloud & Local)
-- **Goal:** Add fast AI filtering (`< 500ms`) and adversarial **Bull vs. Bear** critique (`< 3–5s` intraday DAG) supporting both **Cloud** (Jev / Gemini / Anthropic / OpenAI / OpenRouter) and **Local** (Ollama / vLLM) endpoints out of the box.
+### Slice 3: Local IBKR Paper Adapter (`DU...`, `transmit=False`) & Cloud Supabase Deployment
+- **Goal:** Connect V1 learning mode directly to IBKR Paper (untransmitted brackets only) and package the app for Supabase + cloud container hosting.
 - **`[TEST-FIRST]` Tasks:**
-  - `backend/tests/unit/test_decision_engine_and_short_circuit.py`: proves System 1 `Noul` vetoes headline-whipsaw setups with **`ReasoningEngine.call_count == 0`**, tests cloud Jev + local `api_base` + LLM structured fallback, and tests Gate 3 Post-Synthesis Policy Judge vetoing self-contradictory recommendations.
-  - `backend/tests/unit/test_intraday_adversarial_dag.py`: proves parallel Technical + Catalyst analysts feed adversarial Bear critique (`top_bear_risks`, `setup_grade`, confidence penalty) and log prompt hashes + probabilities into `ProvenanceRecord`.
+  - `backend/tests/unit/test_ibkr_paper_adapter.py`: cassette tests enforcing `DU...` paper-only prefix (`HITLViolationError` otherwise), `transmit=False`, and graceful offline fallback.
 - **Changes:**
-  - #### [NEW] `backend/ai/decision_engine.py` & `backend/ai/orchestrator.py`
-  - #### [MODIFY] [`RecommendationFeed.tsx`](../frontend/src/components/RecommendationFeed.tsx) & [`ModelRoutingPanel.tsx`](../frontend/src/components/ModelRoutingPanel.tsx)
-    - Display System 1 gate status/latency badge, **Setup Grade (`A+`..`PASS`)**, and prominent **Adversarial Bear Risks** callout before IBKR Paper staging; allow switching System 1 & System 2 between Cloud and Local (`http://localhost:11434` Ollama / vLLM).
+  - #### [NEW] `backend/adapters/ibkr_paper.py`, `backend/Dockerfile`, & Supabase schema/RLS setup doc (`docs/DEPLOY_SUPABASE.md`).
 
----
-
-### Slice 4: Point-in-Time Bar-Replay Backtester & Swing Watchlist Debate Funnel
-- **Goal:** Validate whether classic patterns (and optional System 1 filtering) actually have historical edge, and enable multi-ticker Swing scanning (`15–30` daily candidates → System 1 Top-3 → `swing_deep` Bull vs. Bear debate).
+### Slice 4 (Phase 2 Flagship): Multi-Account State-Aware Matrix, Stage Optimizers & Rotation Queue
+- **Goal:** Flip from 1 active account to **N simultaneous prop/personal accounts** (`Topstep`, `MFFU`, `Bulenox`, `FTMO`, `IBKR Paper`) with **zero refactor** to `SetupEngine`, `TradeSetup`, or database schema.
 - **`[TEST-FIRST]` Tasks:**
-  - `backend/tests/unit/test_backtest_engine.py`: verifies **zero lookahead bias** (mutating future bars `bars[t+1:]` never alters signal detection at `t`), conservative same-bar stop-before-target tie-breaking, slippage deduction, equity/drawdown curve accuracy, Brier score calculation, and per-trade `proof_id` generation.
-  - `backend/tests/unit/test_swing_watchlist_funnel.py`: verifies 20-candidate batch ranks via `DecisionEngine` and escalates only Top-3 to `swing_deep` multi-turn debate (including `days_to_earnings <= 5` gap-risk penalty).
+  - `backend/tests/unit/test_multi_account_portfolio.py`: evaluates 1 `MNQ` `TradeSetup` across 4 diverse accounts simultaneously, asserting:
+    - `EVAL_FRESH` → full `2.0R` capture within DD budget,
+    - `EVAL_NEAR_TARGET` → downsized contracts/target respecting consistency cap,
+    - `FUNDED_NEAR_FLOOR` → strict min sizing or `SKIP`,
+    - `FUNDED_PAYOUT_READY` → variance shield / `SKIP` preserving payout eligibility,
+    - `PortfolioRoutingPolicy` enforces `max_correlated_accounts_per_setup` and advances the **Account Rotation Queue** across sequential same-day `MNQ` setups.
 - **Changes:**
-  - #### [NEW] `backend/core/backtester.py`, `POST /api/backtest/run`, `./fastpath backtest` CLI, and `frontend/src/components/BacktestAndSwingPanel.tsx`
+  - #### [MODIFY] `backend/core/account_evaluator.py`, `ConfigureView.tsx` (multi-account CRUD table), and `LiveWatchView.tsx` (Verdict Card expands to the side-by-side `TailoredOrderPlan` Matrix).
 
 ---
 
-### Slice 5: Interactive Slack Co-Pilot Channel, Live Webhooks & Installable PWA
-- **Goal:** Meet the trader where they work during the day via **Slack** (and mobile browser PWA) without building premature App Store binaries.
-- **`[TEST-FIRST]` Tasks:**
-  - `backend/tests/unit/test_slack_channel_adapter.py`: verifies Block Kit payload formatting, signature verification, interactive button handlers (`view_proof` thread reply, `stage_ibkr_paper` strictly enforcing `transmit=False`), and `/fastpath` command parsing.
-- **Changes:**
-  - #### [NEW] `backend/extensions/channels.py` (`ChannelNotificationPlugin` + `SlackChannelAdapter`) & `POST /api/channels/slack/events`
-  - #### [NEW] `frontend/public/manifest.webmanifest` (installable desktop/mobile PWA)
+## 4. Verification Gate
 
----
-
-## 5. Verification Plan
-
-Every slice must exit `0` on the unified root verification gate before moving to the next slice:
-```bash
-make verify
-```
+Every slice exits `0` on the unified root verification gate (`make verify` or token-lean `make verify-quiet`):
 1. `ruff check backend`
 2. `mypy --config-file backend/pyproject.toml backend` (`--strict`)
-3. `pytest -c backend/pyproject.toml -v backend/tests` (all offline, deterministic golden fixtures & cassettes; zero live LLM tokens or market-hours dependency)
-4. `./fastpath extensions list --json` & `./fastpath schema dump --json`
-5. `npm --prefix frontend run typecheck` (`tsc --noEmit`) & `npm --prefix frontend test` (`vitest run`)
+3. `python scripts/check_contract_parity.py` (added in Slice 0)
+4. `pytest -c backend/pyproject.toml backend/tests` (100% offline golden fixtures & cassettes)
+5. `npm --prefix frontend run typecheck && npm --prefix frontend test`
 
 ---
 
-## 6. Explicit Future Considerations (Scoped Out of MVP Slices, Interface-Ready Now)
+## 5. Deferred Capabilities Backlog
 
-1. **Visual / AI "Build-Your-Own Strategy" Composer:**
-   - MVP uses the 5 pre-configured classic patterns + portable YAML presets so the UI stays simple and fast. Because patterns compile down to `StrategyDefinition` + composable `PatternRule` predicates, a visual rule-builder (or natural-language → validated YAML composer with immediate Slice 4 backtest preview) drops cleanly on top post-Slice 5.
-2. **Additional Charting & Brokerage Connectors:**
-   - *Charting/Data:* Built-in TradingView `Lightweight Charts` interactive candlestick canvas fed by Databento, Polygon, or Alpaca WebSockets via [`DataProviderPlugin`](../backend/extensions/base.py#L25-L39).
-   - *Brokers:* Alpaca, Schwab, Tradier, and Tradovate/Rithmic behind [`BrokerAdapter`](../backend/adapters/base.py#L51-L72).
-3. **Native Mobile Companion App (Expo / React Native):**
-   - Defer App Store / Play Store binaries until web workflows stabilize and Organization (D-U-N-S) accounts + Financial Services declarations are ready. When built, scope strictly to a **Companion App** (APNs/FCM push alerts, biometric HITL setup review, drawdown widgets) importing [`contracts.ts`](../frontend/src/types/contracts.ts) directly.
-4. **Governed Promotion Gate for Future Automated Execution ("Earned Autonomy"):**
-   - Kept **strictly disabled** under current HITL rules. If pursued in a future major release, automation must never allow direct LLM order placement; instead it should require a **4-Stage Promotion Gate**:
-     1. *Walk-Forward Out-of-Sample Backtest Gate* (Slice 4 engine verifying positive R-expectancy net of slippage & max DD compliance on unseen windows),
-     2. *Live-Market IBKR Paper Burn-In Gate* (`N >= 30` forward paper trades matching backtest slippage/win-rate tolerances with zero circuit-breaker faults),
-     3. *Cryptographically Signed Strategy Lock* (`ApprovedAutomationManifest` pinning exact `strategy_sha256`, model route, allowed symbols, market hours, and max daily dollar risk—any drift auto-reverts to HITL), and
-     4. *Isolated Execution Daemon + Atomic Exchange-Side OCO Brackets + Instant Slack/Web Kill-Switch* (separate from the FastPath research server so an app crash can never leave an unprotected position).
+All deferred items—including HTF mini-charts, macro news pill, rewind/playback scrubber, zero-lookahead backtester & Brier calibration, CSV/`CAD` bookkeeping export, automatic CME rollover warnings, native `CAD`-base brokerage accounts, equities/options, interactive Slack/PWA/SMS/mobile app, `Jev 1.14` vision, visual strategy composer, and governed autonomy—are tracked with preserved seams in [`docs/FUTURE_ENHANCEMENTS.md`](FUTURE_ENHANCEMENTS.md).
