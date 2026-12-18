@@ -19,9 +19,11 @@ from backend.core.schemas import (
     BatchSetupItem,
     ExtensionPort,
     MarketContextPayload,
+    ProvenanceRecord,
     TradeDirection,
     TradeRecommendationCard,
 )
+from backend.db.models import ProvenanceRow
 from backend.extensions.base import ExtensionError
 from backend.mcp.server import (
     SetupLookupError,
@@ -290,6 +292,15 @@ def _build_parser() -> argparse.ArgumentParser:
     risk_parser.add_argument("--json", action="store_true", help="Emit JSON output.")
     risk_parser.add_argument("--db-url", dest="sub_db_url", default=None)
 
+    # proof
+    proof_parser = subparsers.add_parser(
+        "proof",
+        help="Retrieve an immutable ProvenanceRecord by proof_id.",
+    )
+    proof_parser.add_argument("proof_id", help="ProvenanceRecord identifier (e.g. prf-...).")
+    proof_parser.add_argument("--json", action="store_true", help="Emit JSON output.")
+    proof_parser.add_argument("--db-url", dest="sub_db_url", default=None)
+
     # mcp-serve
     mcp_parser = subparsers.add_parser(
         "mcp-serve",
@@ -440,6 +451,23 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"approved={result.approved} qty={result.recommended_quantity} "
                 f"risk_usd=${result.dollar_risk_usd:.2f} r:r={result.reward_to_risk:.3f} "
                 f"breaker={result.circuit_breaker_triggered}"
+            )
+        return 0
+
+    if args.command == "proof":
+        with container.session_factory() as session:
+            row = session.get(ProvenanceRow, args.proof_id)
+        if row is None:
+            print(f"Error: Proof record '{args.proof_id}' not found.", file=sys.stderr)
+            return 1
+        record = ProvenanceRecord.model_validate_json(row.payload_json)
+        if args.json:
+            print(record.model_dump_json(indent=2))
+        else:
+            print(
+                f"{record.proof_id} | {record.symbol} {record.timeframe} | "
+                f"pattern={record.pattern_id} | stage0_passed={record.stage0_passed} | "
+                f"bars={len(record.input_bars)} | tokens={record.tokens_spent}"
             )
         return 0
 

@@ -1,0 +1,447 @@
+import { useEffect, useState } from "react";
+import {
+  AccountStage,
+  AccountState,
+  FuturesRootSymbol,
+  RuleProfile,
+  SetupGrade,
+  SetupTimeframe,
+} from "../types/contracts";
+
+interface ConfigureViewProps {
+  symbol: FuturesRootSymbol;
+  timeframe: SetupTimeframe;
+  minGrade: SetupGrade;
+  htfEnabled: boolean;
+  pushEnabled: boolean;
+  slackEnabled: boolean;
+  ruleProfiles: RuleProfile[];
+  activeAccount: AccountState;
+  activeProfile: RuleProfile;
+  yamlStatus: { message: string; isError: boolean } | null;
+  onChangeSymbol: (symbol: FuturesRootSymbol) => void;
+  onChangeTimeframe: (timeframe: SetupTimeframe) => void;
+  onChangeMinGrade: (grade: SetupGrade) => void;
+  onToggleHtf: () => void;
+  onTogglePush: () => void;
+  onToggleSlack: () => void;
+  onToggleCad: () => void;
+  onSelectRuleProfile: (profileId: string) => void;
+  onChangeAccountStage: (stage: AccountStage) => void;
+  onUpdateAccountNumbers: (patch: Partial<AccountState>) => void;
+  onImportYaml: (yamlText: string) => Promise<void>;
+}
+
+function serializeRuleProfileYaml(profile: RuleProfile): string {
+  const lines = [
+    `profile_id: "${profile.profile_id}"`,
+    `firm_name: "${profile.firm_name}"`,
+    `display_name: "${profile.display_name}"`,
+    `profile_type: "${profile.profile_type}"`,
+    `platform_target: "${profile.platform_target}"`,
+    `account_currency: "${profile.account_currency}"`,
+    `starting_equity_usd: ${profile.starting_equity_usd}`,
+    `trailing_drawdown_mode: "${profile.trailing_drawdown_mode}"`,
+    `max_trailing_drawdown_usd: ${profile.max_trailing_drawdown_usd ?? "null"}`,
+    `max_daily_loss_usd: ${profile.max_daily_loss_usd}`,
+    `daily_loss_mode: "${profile.daily_loss_mode}"`,
+    `default_risk_per_trade_usd: ${profile.default_risk_per_trade_usd}`,
+    `mandatory_flatten_time_et: "${profile.mandatory_flatten_time_et ?? "16:45"}"`,
+  ];
+  if (profile.profit_target_usd != null) {
+    lines.push(`profit_target_usd: ${profile.profit_target_usd}`);
+  }
+  if (profile.consistency_cap_pct != null) {
+    lines.push(`consistency_cap_pct: ${profile.consistency_cap_pct}`);
+  }
+  return lines.join("\n");
+}
+
+export function ConfigureView({
+  symbol,
+  timeframe,
+  minGrade,
+  htfEnabled,
+  pushEnabled,
+  slackEnabled,
+  ruleProfiles,
+  activeAccount,
+  activeProfile,
+  yamlStatus,
+  onChangeSymbol,
+  onChangeTimeframe,
+  onChangeMinGrade,
+  onToggleHtf,
+  onTogglePush,
+  onToggleSlack,
+  onToggleCad,
+  onSelectRuleProfile,
+  onChangeAccountStage,
+  onUpdateAccountNumbers,
+  onImportYaml,
+}: ConfigureViewProps) {
+  const [yamlOpen, setYamlOpen] = useState(false);
+  const [yamlText, setYamlText] = useState(() => serializeRuleProfileYaml(activeProfile));
+  const [isApplying, setIsApplying] = useState(false);
+  const [apiEnvVar, setApiEnvVar] = useState("OPENROUTER_API_KEY");
+  const [stage1Driver, setStage1Driver] = useState("jev_openrouter");
+  const [stage2Driver, setStage2Driver] = useState("claude_sonnet");
+
+  useEffect(() => {
+    setYamlText(serializeRuleProfileYaml(activeProfile));
+  }, [activeProfile]);
+
+  const showCad = activeAccount.display_currency === "USD_WITH_CAD";
+
+  const handleApplyYaml = async () => {
+    setIsApplying(true);
+    try {
+      await onImportYaml(yamlText);
+    } finally {
+      setIsApplying(false);
+    }
+  };
+
+  return (
+    <div id="view-config" className="space-y-5">
+      {/* SECTION 1: MARKET SCOPE, GRANULARITY & ALERTS */}
+      <section className="space-y-5 rounded-xl border border-slate-800 bg-[#0c121e] p-6">
+        <div>
+          <h2 className="text-sm font-semibold text-slate-50">
+            Market Scope, Granularity &amp; Alerts
+          </h2>
+          <p className="mt-0.5 text-xs text-slate-400">
+            Futures root symbols have no options lettering. Active front month metadata:{" "}
+            <span className="font-mono text-slate-200">Mar 2027 (H27)</span>.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 text-xs sm:grid-cols-2">
+          <div>
+            <label htmlFor="cfg-symbol" className="mb-1 block font-medium text-slate-400">
+              Market / Root Symbol
+            </label>
+            <select
+              id="cfg-symbol"
+              value={symbol}
+              onChange={(ev) => onChangeSymbol(ev.target.value as FuturesRootSymbol)}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
+            >
+              <option value="MNQ">MNQ — Micro Nasdaq ($2/pt)</option>
+              <option value="NQ">NQ — E-mini Nasdaq ($20/pt · Auto-Micro)</option>
+              <option value="MES">MES — Micro S&amp;P ($5/pt)</option>
+              <option value="ES">ES — E-mini S&amp;P ($50/pt · Auto-Micro)</option>
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="cfg-granularity" className="mb-1 block font-medium text-slate-400">
+              Scan Granularity (Bar Close)
+            </label>
+            <select
+              id="cfg-granularity"
+              value={timeframe}
+              onChange={(ev) => onChangeTimeframe(ev.target.value as SetupTimeframe)}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
+            >
+              <option value="1m">1m candle close</option>
+              <option value="5m">5m candle close</option>
+              <option value="15m">15m candle close</option>
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="cfg-min-grade" className="mb-1 block font-medium text-slate-400">
+              Minimum Alert Grade
+            </label>
+            <select
+              id="cfg-min-grade"
+              value={minGrade}
+              onChange={(ev) => onChangeMinGrade(ev.target.value as SetupGrade)}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+            >
+              <option value="A+">A+ Only</option>
+              <option value="A">A &amp; A+ (Recommended)</option>
+              <option value="B+">B+ &amp; Above</option>
+            </select>
+          </div>
+
+          <div className="flex flex-col justify-end">
+            <button
+              id="cfg-htf-toggle"
+              type="button"
+              aria-pressed={htfEnabled}
+              onClick={onToggleHtf}
+              className={`flex w-full items-center justify-between rounded-full border px-3.5 py-2 text-left text-xs font-medium ${
+                htfEnabled
+                  ? "border-emerald-500 bg-emerald-500/15 text-slate-100"
+                  : "border-slate-700 bg-slate-950 text-slate-400"
+              }`}
+            >
+              <span>Include 15m / 1h HTF Levels</span>
+              <span className="font-mono">{htfEnabled ? "ON" : "OFF"}</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 border-t border-slate-800 pt-4">
+          <button
+            id="cfg-push-toggle"
+            type="button"
+            aria-pressed={pushEnabled}
+            onClick={onTogglePush}
+            className={`rounded-full border px-3.5 py-1.5 text-xs font-medium ${
+              pushEnabled
+                ? "border-emerald-500 bg-emerald-500/15 text-slate-100"
+                : "border-slate-700 bg-slate-950 text-slate-400"
+            }`}
+          >
+            Browser Push &amp; Chime: {pushEnabled ? "ON" : "OFF"}
+          </button>
+          <button
+            id="cfg-slack-toggle"
+            type="button"
+            aria-pressed={slackEnabled}
+            onClick={onToggleSlack}
+            className={`rounded-full border px-3.5 py-1.5 text-xs font-medium ${
+              slackEnabled
+                ? "border-emerald-500 bg-emerald-500/15 text-slate-100"
+                : "border-slate-700 bg-slate-950 text-slate-400"
+            }`}
+          >
+            Slack Webhook: {slackEnabled ? "ON" : "OFF"}
+          </button>
+          <button
+            id="cfg-cad-toggle"
+            type="button"
+            aria-pressed={showCad}
+            onClick={onToggleCad}
+            className={`rounded-full border px-3.5 py-1.5 font-mono text-xs font-medium ${
+              showCad
+                ? "border-emerald-500 bg-emerald-500/15 text-slate-100"
+                : "border-slate-700 bg-slate-950 text-slate-400"
+            }`}
+          >
+            Show ≈ CAD ({activeAccount.fx_usd_to_cad_display.toFixed(2)}):{" "}
+            {showCad ? "ON" : "OFF"}
+          </button>
+        </div>
+      </section>
+
+      {/* SECTION 2: RULEPROFILE & LIVE ACCOUNT STAGE */}
+      <section
+        id="section-prop-rules"
+        className="space-y-5 rounded-xl border border-slate-800 bg-[#0c121e] p-6"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-50">
+              Account RuleProfile &amp; Live Stage
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-400">
+              Decoupled from <code className="text-emerald-300">TradeSetup</code> so V1 runs 1
+              account and Phase 2 scales to N.
+            </p>
+          </div>
+          <button
+            id="btn-toggle-yaml"
+            type="button"
+            onClick={() => setYamlOpen((prev) => !prev)}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-emerald-500"
+          >
+            {yamlOpen ? "Hide YAML Editor" : "Import / Edit Raw Rule YAML"}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 text-xs sm:grid-cols-2">
+          <div>
+            <label htmlFor="cfg-prop-preset" className="mb-1 block font-medium text-slate-400">
+              RuleProfile Preset
+            </label>
+            <select
+              id="cfg-prop-preset"
+              value={activeAccount.rule_profile_id}
+              onChange={(ev) => onSelectRuleProfile(ev.target.value)}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+            >
+              {ruleProfiles.map((rp) => (
+                <option key={rp.profile_id} value={rp.profile_id}>
+                  {rp.display_name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="cfg-account-stage" className="mb-1 block font-medium text-slate-400">
+              Account Lifecycle Stage
+            </label>
+            <select
+              id="cfg-account-stage"
+              value={activeAccount.account_stage}
+              onChange={(ev) => onChangeAccountStage(ev.target.value as AccountStage)}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
+            >
+              <option value="PAPER_LEARNING">PAPER_LEARNING (Full 2.0R)</option>
+              <option value="EVAL_FRESH">EVAL_FRESH (Full 2.0R)</option>
+              <option value="EVAL_NEAR_TARGET">EVAL_NEAR_TARGET (Consistency Cap)</option>
+              <option value="FUNDED_NEAR_FLOOR">FUNDED_NEAR_FLOOR (Min Size Shield)</option>
+              <option value="FUNDED_BUILDING_BUFFER">FUNDED_BUILDING_BUFFER</option>
+              <option value="FUNDED_PAYOUT_READY">FUNDED_PAYOUT_READY (Protect Payout)</option>
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="cfg-daily-pnl" className="mb-1 block font-medium text-slate-400">
+              Today&apos;s Session PnL ($ USD)
+            </label>
+            <input
+              id="cfg-daily-pnl"
+              type="number"
+              step={25}
+              value={activeAccount.realized_daily_pnl_usd}
+              onChange={(ev) => {
+                const v = Number(ev.target.value);
+                if (!Number.isNaN(v)) {
+                  onUpdateAccountNumbers({
+                    realized_daily_pnl_usd: v,
+                    remaining_daily_loss_usd: Math.round(activeProfile.max_daily_loss_usd + v),
+                  });
+                }
+              }}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100 tabular-nums"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="cfg-risk-override" className="mb-1 block font-medium text-slate-400">
+              Target Risk / Trade ($ USD)
+            </label>
+            <input
+              id="cfg-risk-override"
+              type="number"
+              min={25}
+              step={25}
+              value={
+                activeAccount.risk_per_trade_override_usd ??
+                activeProfile.default_risk_per_trade_usd
+              }
+              onChange={(ev) => {
+                const v = Number(ev.target.value);
+                if (v > 0) {
+                  onUpdateAccountNumbers({ risk_per_trade_override_usd: v });
+                }
+              }}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100 tabular-nums"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-xs text-slate-400">
+          <span>mode={activeProfile.trailing_drawdown_mode}</span>
+          <span>max_dd=${activeProfile.max_trailing_drawdown_usd ?? 0}</span>
+          <span>max_daily=${activeProfile.max_daily_loss_usd}</span>
+          <span>flatten={activeProfile.mandatory_flatten_time_et ?? "none"} ET</span>
+        </div>
+
+        {yamlOpen ? (
+          <div className="space-y-3 border-t border-slate-800 pt-4">
+            <label htmlFor="cfg-yaml-editor" className="block text-xs font-medium text-slate-200">
+              Declarative RuleProfile YAML (credentials &amp; account IDs are rejected)
+            </label>
+            <textarea
+              id="cfg-yaml-editor"
+              rows={10}
+              value={yamlText}
+              onChange={(ev) => setYamlText(ev.target.value)}
+              spellCheck={false}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 p-3 font-mono text-xs leading-relaxed text-slate-100"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span
+                id="cfg-yaml-status"
+                className={`text-xs ${
+                  yamlStatus?.isError
+                    ? "text-rose-300"
+                    : yamlStatus
+                      ? "text-emerald-300"
+                      : "text-slate-400"
+                }`}
+              >
+                {yamlStatus?.message ?? "Ready to validate YAML rules."}
+              </span>
+              <button
+                id="btn-apply-yaml"
+                type="button"
+                disabled={isApplying}
+                onClick={() => void handleApplyYaml()}
+                className="rounded-lg border border-emerald-500 bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-40"
+              >
+                {isApplying ? "Validating…" : "Validate & Load YAML"}
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </section>
+
+      {/* SECTION 3: AI PROVIDERS & PLATFORM ROUTING */}
+      <section className="space-y-5 rounded-xl border border-slate-800 bg-[#0c121e] p-6">
+        <div>
+          <h2 className="text-sm font-semibold text-slate-50">
+            AI Providers &amp; Platform Routing
+          </h2>
+          <p className="mt-0.5 text-xs text-slate-400">
+            References environment variable names only — raw API keys are never persisted.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 text-xs sm:grid-cols-2">
+          <div>
+            <label htmlFor="cfg-stage1-model" className="mb-1 block font-medium text-slate-400">
+              Stage 1 Decision Model
+            </label>
+            <select
+              id="cfg-stage1-model"
+              value={stage1Driver}
+              onChange={(ev) => setStage1Driver(ev.target.value)}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+            >
+              <option value="jev_openrouter">TypeSafe Jev 1.14 (OpenRouter)</option>
+              <option value="neohorse_local">Local NeoHorse-Jev-4B (localhost)</option>
+              <option value="flash_fallback">Gemini Flash-Lite Fallback</option>
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="cfg-stage2-model" className="mb-1 block font-medium text-slate-400">
+              Stage 2 Bear Critique LLM
+            </label>
+            <select
+              id="cfg-stage2-model"
+              value={stage2Driver}
+              onChange={(ev) => setStage2Driver(ev.target.value)}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+            >
+              <option value="claude_sonnet">Claude Sonnet (OpenRouter)</option>
+              <option value="gemini_pro">Gemini Pro</option>
+              <option value="local_ollama">Local Ollama</option>
+            </select>
+          </div>
+
+          <div className="sm:col-span-2">
+            <label htmlFor="cfg-api-env" className="mb-1 block font-medium text-slate-400">
+              API Key Env Var Name
+            </label>
+            <input
+              id="cfg-api-env"
+              type="text"
+              value={apiEnvVar}
+              onChange={(ev) => setApiEnvVar(ev.target.value)}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
+            />
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}

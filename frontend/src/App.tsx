@@ -1,496 +1,482 @@
 import { useEffect, useMemo, useState } from "react";
-import { Lock } from "lucide-react";
-import { ExtensionHubPanel } from "./components/ExtensionHubPanel";
-import { ModelRoutingPanel } from "./components/ModelRoutingPanel";
-import { ProviderCapabilitiesBar } from "./components/ProviderCapabilitiesBar";
-import { RecommendationFeed } from "./components/RecommendationFeed";
-import { StrategyRiskSelector } from "./components/StrategyRiskSelector";
+import { ConfigureView } from "./components/ConfigureView";
+import { HistoryModal, SessionLogEntry } from "./components/HistoryModal";
+import { LiveWatchView } from "./components/LiveWatchView";
+import { ProofModal } from "./components/ProofModal";
 import {
   ApiDataSource,
-  OFFLINE_SEED_DATA,
-  StrategyExportResult,
-  draftOrderTicket,
-  exportSanitizedStrategy,
-  fetchExtensions,
-  fetchProviderCapabilities,
-  fetchRecommendations,
-  fetchRoutingConfigs,
-  fetchStrategiesCatalog,
-  fetchVisualizationOverlay,
-  registerScorerExtension,
-  runEodReview,
-  simulateTradingViewWebhook,
-  updateRoutingConfig,
+  evaluateBarClose,
+  fetchProofRecord,
+  fetchWatchmanState,
+  importRuleProfileYaml,
+  updateActiveAccount,
 } from "./lib/apiClient";
 import {
-  AccountRiskProfile,
-  CapabilitiesManifest,
-  EODReviewSummary,
-  ExtensionManifest,
-  LLMRouteConfig,
-  StrategyDefinition,
-  TaskType,
-  TradeRecommendationCard,
-  TradeRecommendationCardSchema,
-  VisualizationOverlayPayload,
+  AccountStage,
+  AccountState,
+  FuturesRootSymbol,
+  OHLCVBar,
+  ProvenanceRecord,
+  RuleProfile,
+  SetupEvaluationEnvelope,
+  SetupGrade,
+  SetupTimeframe,
 } from "./types/contracts";
 
+const FALLBACK_PROFILE: RuleProfile = {
+  profile_id: "prop_topstep_50k",
+  firm_name: "Topstep",
+  display_name: "Topstep 50K Combine",
+  profile_type: "prop_firm_guardrails",
+  platform_target: "topstepx",
+  account_currency: "USD",
+  starting_equity_usd: 50000.0,
+  trailing_drawdown_mode: "eod_realized",
+  max_trailing_drawdown_usd: 2000.0,
+  max_daily_loss_usd: 1000.0,
+  daily_loss_mode: "soft_daily_pause",
+  profit_target_usd: 3000.0,
+  consistency_cap_pct: 50.0,
+  default_risk_per_trade_usd: 150.0,
+  min_reward_to_risk: 1.2,
+  min_contracts: 1,
+  max_micro_contracts: 10,
+  max_mini_contracts: 2,
+  max_concurrent_positions: 1,
+  scaling_tiers: [],
+  mandatory_flatten_time_et: "16:45",
+  news_blackout_minutes: 5,
+  execution_constraint: "hitl_manual_only",
+};
+
+const FALLBACK_ACCOUNT: AccountState = {
+  account_id: "acc-v1-primary",
+  label: "Topstep 50K Combine",
+  rule_profile_id: "prop_topstep_50k",
+  account_stage: "EVAL_FRESH",
+  enabled_for_scanning: true,
+  priority_rank: 1,
+  current_balance_usd: 50400.0,
+  high_water_mark_usd: 50800.0,
+  realized_daily_pnl_usd: -150.0,
+  unrealized_open_pnl_usd: 0.0,
+  distance_to_drawdown_floor_usd: 1600.0,
+  remaining_daily_loss_usd: 850.0,
+  remaining_to_target_usd: 2600.0,
+  display_currency: "USD_WITH_CAD",
+  fx_rate_to_account: 1.0,
+  fx_usd_to_cad_display: 1.38,
+  open_positions_count: 0,
+  trades_taken_today: 0,
+};
+
+function fmtPillMoney(val: number, showCad: boolean, fx: number): string {
+  const abs = Math.round(Math.abs(val));
+  const usd = `$${abs.toLocaleString("en-US")}`;
+  if (!showCad) return `${usd} left`;
+  const cad = Math.round(abs * fx).toLocaleString("en-US");
+  return `${usd} left (≈ CA$${cad})`;
+}
+
 export function App() {
-  const [providers, setProviders] = useState<CapabilitiesManifest[]>(
-    () => OFFLINE_SEED_DATA.providers
-  );
-  const [strategies, setStrategies] = useState<StrategyDefinition[]>(
-    () => OFFLINE_SEED_DATA.catalog.strategies
-  );
-  const [riskProfiles, setRiskProfiles] = useState<AccountRiskProfile[]>(
-    () => OFFLINE_SEED_DATA.catalog.risk_profiles
-  );
-  const [routingConfigs, setRoutingConfigs] = useState<LLMRouteConfig[]>(
-    () => OFFLINE_SEED_DATA.routing
-  );
-  const [recommendations, setRecommendations] = useState<TradeRecommendationCard[]>(
-    () => OFFLINE_SEED_DATA.recommendations
-  );
-  const [extensions, setExtensions] = useState<ExtensionManifest[]>(
-    () => OFFLINE_SEED_DATA.extensions
-  );
-  const [visualizationOverlay, setVisualizationOverlay] =
-    useState<VisualizationOverlayPayload | null>(() => OFFLINE_SEED_DATA.visualizationOverlay);
-
-  const [selectedStrategyId, setSelectedStrategyId] = useState<string>(
-    OFFLINE_SEED_DATA.catalog.strategies[0]?.strategy_id ?? "orb_breakout"
-  );
-  const [selectedRiskProfileId, setSelectedRiskProfileId] = useState<string>(
-    OFFLINE_SEED_DATA.catalog.risk_profiles[0]?.profile_id ?? "prop_firm_50k"
-  );
-  const [selectedScorerId, setSelectedScorerId] = useState<string>("litellm_gateway");
-  const [selectedCardId, setSelectedCardId] = useState<string | null>(
-    OFFLINE_SEED_DATA.recommendations[0]?.card_id ?? null
-  );
-
+  const [activeTab, setActiveTab] = useState<"live" | "config">("live");
   const [dataSource, setDataSource] = useState<ApiDataSource>("offline");
-  const [isBootstrapping, setIsBootstrapping] = useState<boolean>(true);
-  const [isSimulating, setIsSimulating] = useState<boolean>(false);
-  const [draftingCardId, setDraftingCardId] = useState<string | null>(null);
-  const [isRunningEod, setIsRunningEod] = useState<boolean>(false);
-  const [isExporting, setIsExporting] = useState<boolean>(false);
-  const [isRefreshingOverlay, setIsRefreshingOverlay] = useState<boolean>(false);
-  const [isRegisteringExtension, setIsRegisteringExtension] = useState<boolean>(false);
-  const [savingTaskType, setSavingTaskType] = useState<TaskType | null>(null);
-  const [lastSavedTaskType, setLastSavedTaskType] = useState<TaskType | null>(null);
+  const [ruleProfiles, setRuleProfiles] = useState<RuleProfile[]>([FALLBACK_PROFILE]);
+  const [activeAccount, setActiveAccount] = useState<AccountState>(FALLBACK_ACCOUNT);
 
-  const [eodReview, setEodReview] = useState<EODReviewSummary | null>(null);
-  const [exportedYaml, setExportedYaml] = useState<StrategyExportResult | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [routingError, setRoutingError] = useState<string | null>(null);
-  const [extensionError, setExtensionError] = useState<string | null>(null);
+  const [symbol, setSymbol] = useState<FuturesRootSymbol>("MNQ");
+  const [timeframe, setTimeframe] = useState<SetupTimeframe>("5m");
+  const [minGrade, setMinGrade] = useState<SetupGrade>("A");
+  const [htfEnabled, setHtfEnabled] = useState(true);
+  const [pushEnabled, setPushEnabled] = useState(true);
+  const [slackEnabled, setSlackEnabled] = useState(false);
+  const [isLive, setIsLive] = useState(true);
+  const [isEvaluating, setIsEvaluating] = useState(false);
+  const [whyOpen, setWhyOpen] = useState(false);
+
+  const [envelope, setEnvelope] = useState<SetupEvaluationEnvelope | null>(null);
+  const [inputBars, setInputBars] = useState<OHLCVBar[]>([]);
+  const [heartbeat, setHeartbeat] = useState(
+    "Last close (10:10 ET): Inside 15m opening range — standing pat."
+  );
+  const [alertTimeEt, setAlertTimeEt] = useState("10:15 ET");
+  const [lastFixtureId, setLastFixtureId] = useState<
+    "mnq_5m_orb_clean" | "mnq_5m_wick_trap_chop" | "nq_5m_wide_atr_downshift" | null
+  >(null);
+
+  const [yamlStatus, setYamlStatus] = useState<{ message: string; isError: boolean } | null>(
+    null
+  );
+  const [history, setHistory] = useState<SessionLogEntry[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
+
+  const [proofOpen, setProofOpen] = useState(false);
+  const [proofRecord, setProofRecord] = useState<ProvenanceRecord | null>(null);
+  const [proofError, setProofError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
-
-    async function loadWorkstation() {
-      try {
-        const [provRes, stratRes, routeRes, recRes, extRes] = await Promise.all([
-          fetchProviderCapabilities(),
-          fetchStrategiesCatalog(),
-          fetchRoutingConfigs(),
-          fetchRecommendations(),
-          fetchExtensions(),
-        ]);
-
-        if (!active) {
-          return;
-        }
-
-        const topCard = recRes.data[0] ?? null;
-        const vizExt = extRes.data.find((ext) => ext.port === "visualization");
-        const overlayRes = await fetchVisualizationOverlay({
-          symbol: topCard?.symbol ?? stratRes.data.strategies[0]?.instruments[0] ?? "ES",
-          timeframe: stratRes.data.strategies[0]?.timeframes[0] ?? "5m",
-          cardId: topCard?.card_id ?? null,
-          extensionId: vizExt?.extension_id ?? "fastpath_payoff_band",
-        });
-
-        if (!active) {
-          return;
-        }
-
-        setProviders(provRes.data);
-        setStrategies(stratRes.data.strategies);
-        setRiskProfiles(stratRes.data.risk_profiles);
-        setRoutingConfigs(routeRes.data);
-        setRecommendations(recRes.data);
-        setExtensions(extRes.data);
-        setVisualizationOverlay(overlayRes.data);
-        setSelectedCardId(topCard?.card_id ?? null);
-
-        if (stratRes.data.strategies.length > 0) {
-          setSelectedStrategyId((prev) =>
-            stratRes.data.strategies.some((s) => s.strategy_id === prev)
-              ? prev
-              : stratRes.data.strategies[0].strategy_id
-          );
-        }
-        if (stratRes.data.risk_profiles.length > 0) {
-          setSelectedRiskProfileId((prev) =>
-            stratRes.data.risk_profiles.some((p) => p.profile_id === prev)
-              ? prev
-              : stratRes.data.risk_profiles[0].profile_id
-          );
-        }
-        const scorers = extRes.data.filter((ext) => ext.port === "model_scorer");
-        if (scorers.length > 0) {
-          setSelectedScorerId((prev) =>
-            scorers.some((s) => s.extension_id === prev) ? prev : scorers[0].extension_id
-          );
-        }
-
-        const anyLive =
-          provRes.source === "live" ||
-          stratRes.source === "live" ||
-          routeRes.source === "live" ||
-          recRes.source === "live" ||
-          extRes.source === "live" ||
-          overlayRes.source === "live";
-        setDataSource(anyLive ? "live" : "offline");
-      } catch (err) {
-        if (!active) {
-          return;
-        }
-        setActionError(
-          err instanceof Error ? err.message : "Failed to load workstation state."
-        );
-      } finally {
-        if (active) {
-          setIsBootstrapping(false);
-        }
+    async function hydrate() {
+      const res = await fetchWatchmanState();
+      if (!active) return;
+      if (res.data.rule_profiles.length > 0) {
+        setRuleProfiles(res.data.rule_profiles);
       }
+      setActiveAccount(res.data.active_account);
+      setDataSource(res.source);
     }
-
-    void loadWorkstation();
-
+    void hydrate();
     return () => {
       active = false;
     };
   }, []);
 
-  const activeStrategy = useMemo(
-    () => strategies.find((s) => s.strategy_id === selectedStrategyId) ?? strategies[0],
-    [strategies, selectedStrategyId]
-  );
-
-  const activeRiskProfile = useMemo(
+  const activeProfile = useMemo(
     () =>
-      riskProfiles.find((p) => p.profile_id === selectedRiskProfileId) ?? riskProfiles[0],
-    [riskProfiles, selectedRiskProfileId]
+      ruleProfiles.find((p) => p.profile_id === activeAccount.rule_profile_id) ??
+      ruleProfiles[0] ??
+      FALLBACK_PROFILE,
+    [ruleProfiles, activeAccount.rule_profile_id]
   );
 
-  const activeOverlayCard = useMemo(
-    () => recommendations.find((c) => c.card_id === selectedCardId) ?? recommendations[0] ?? null,
-    [recommendations, selectedCardId]
-  );
+  const persistAccount = async (next: AccountState) => {
+    setActiveAccount(next);
+    const res = await updateActiveAccount(next);
+    setActiveAccount(res.data);
+    setDataSource(res.source);
+    return res.data;
+  };
 
-  const draftingBroker = useMemo(
-    () =>
-      providers.find(
-        (provider) => provider.can_draft_orders && provider.connection_state !== "disconnected"
-      ) ?? providers.find((provider) => provider.can_draft_orders),
-    [providers]
-  );
-
-  const canDraftOrders = Boolean(draftingBroker);
-
-  const refreshOverlayForCard = async (
-    card: TradeRecommendationCard | null,
-    updateDataSource = false
+  const handleEvaluateFixture = async (
+    fixtureId: "mnq_5m_orb_clean" | "mnq_5m_wick_trap_chop" | "nq_5m_wide_atr_downshift",
+    accountOverride?: AccountState
   ) => {
-    setExtensionError(null);
-    setIsRefreshingOverlay(true);
+    setIsEvaluating(true);
+    setLastFixtureId(fixtureId);
+    const reqSymbol: FuturesRootSymbol =
+      fixtureId === "nq_5m_wide_atr_downshift" ? "NQ" : symbol === "NQ" ? "MNQ" : symbol;
     try {
-      const vizExt = extensions.find((ext) => ext.port === "visualization");
-      const overlayRes = await fetchVisualizationOverlay({
-        symbol: card?.symbol ?? activeStrategy?.instruments[0] ?? "ES",
-        timeframe: activeStrategy?.timeframes[0] ?? "5m",
-        cardId: card?.card_id ?? null,
-        extensionId: vizExt?.extension_id ?? "fastpath_payoff_band",
+      const res = await evaluateBarClose({
+        symbol: reqSymbol,
+        timeframe,
+        pattern_id: "orb_15m",
+        fixture_id: fixtureId,
+        slice_len: 8,
+        account_state: accountOverride ?? activeAccount,
       });
-      setVisualizationOverlay(overlayRes.data);
-      if (updateDataSource) {
-        setDataSource(overlayRes.source);
+      setDataSource(res.source);
+      setHeartbeat(res.data.heartbeat_message);
+      setInputBars(res.data.input_bars);
+      if (res.data.detected && res.data.envelope) {
+        setEnvelope(res.data.envelope);
+        setAlertTimeEt("10:05 ET");
+        setSymbol(reqSymbol);
+      } else {
+        setEnvelope(null);
       }
-    } catch (err) {
-      setExtensionError(
-        err instanceof Error ? err.message : "Failed to refresh visualization overlay."
-      );
     } finally {
-      setIsRefreshingOverlay(false);
+      setIsEvaluating(false);
     }
   };
 
-  const handleSimulateWebhook = async () => {
-    if (!activeStrategy || !activeRiskProfile) {
-      return;
+  const handleSelectRuleProfile = async (profileId: string) => {
+    const profile = ruleProfiles.find((p) => p.profile_id === profileId);
+    if (!profile) return;
+    const nextDailyRemaining = Math.round(
+      profile.max_daily_loss_usd + activeAccount.realized_daily_pnl_usd
+    );
+    const rawFloor =
+      activeAccount.high_water_mark_usd - (profile.max_trailing_drawdown_usd ?? 2000);
+    const next: AccountState = {
+      ...activeAccount,
+      label: profile.display_name,
+      rule_profile_id: profile.profile_id,
+      remaining_daily_loss_usd: nextDailyRemaining,
+      distance_to_drawdown_floor_usd: Math.round(activeAccount.current_balance_usd - rawFloor),
+    };
+    const saved = await persistAccount(next);
+    if (envelope && lastFixtureId) {
+      await handleEvaluateFixture(lastFixtureId, saved);
     }
-    setActionError(null);
-    setIsSimulating(true);
+  };
+
+  const handleChangeAccountStage = async (stage: AccountStage) => {
+    const next: AccountState = { ...activeAccount, account_stage: stage };
+    const saved = await persistAccount(next);
+    if (envelope && lastFixtureId) {
+      await handleEvaluateFixture(lastFixtureId, saved);
+    }
+  };
+
+  const handleUpdateAccountNumbers = async (patch: Partial<AccountState>) => {
+    const next: AccountState = { ...activeAccount, ...patch };
+    const saved = await persistAccount(next);
+    if (envelope && lastFixtureId) {
+      await handleEvaluateFixture(lastFixtureId, saved);
+    }
+  };
+
+  const handleImportYaml = async (yamlText: string) => {
     try {
-      const result = await simulateTradingViewWebhook({
-        strategy: activeStrategy,
-        riskProfile: activeRiskProfile,
-        routingConfigs,
-        scorerExtensionId: selectedScorerId,
+      const res = await importRuleProfileYaml(yamlText);
+      setDataSource(res.source);
+      setRuleProfiles((prev) => {
+        const exists = prev.some((p) => p.profile_id === res.data.profile_id);
+        return exists
+          ? prev.map((p) => (p.profile_id === res.data.profile_id ? res.data : p))
+          : [...prev, res.data];
       });
-      setRecommendations((prev) => [result.data, ...prev]);
-      setSelectedCardId(result.data.card_id);
-      setDataSource(result.source);
-      await refreshOverlayForCard(result.data, false);
-    } catch (err) {
-      setActionError(
-        err instanceof Error ? err.message : "Failed to simulate TradingView setup."
-      );
-    } finally {
-      setIsSimulating(false);
-    }
-  };
-
-  const handleDraftTicket = async (cardId: string) => {
-    const targetCard = recommendations.find((c) => c.card_id === cardId);
-    if (!targetCard || !draftingBroker) {
-      return;
-    }
-    setActionError(null);
-    setDraftingCardId(cardId);
-    try {
-      const result = await draftOrderTicket({
-        card: targetCard,
-        brokerProviderId: draftingBroker.provider_id,
+      await persistAccount({
+        ...activeAccount,
+        label: res.data.display_name,
+        rule_profile_id: res.data.profile_id,
       });
-      setRecommendations((prev) =>
-        prev.map((card) => {
-          if (card.card_id !== cardId) {
-            return card;
-          }
-          if (result.data.updatedCard) {
-            return result.data.updatedCard;
-          }
-          return TradeRecommendationCardSchema.parse({
-            ...card,
-            action_status: "DRAFTED_NON_EXECUTING",
-            order_ticket_draft: result.data.draft,
-          });
-        })
-      );
-      setDataSource(result.source);
-    } catch (err) {
-      setActionError(
-        err instanceof Error ? err.message : "Failed to stage non-executing ticket draft."
-      );
-    } finally {
-      setDraftingCardId(null);
-    }
-  };
-
-  const handleRunEodReview = async () => {
-    setActionError(null);
-    setIsRunningEod(true);
-    try {
-      const result = await runEodReview();
-      setEodReview(result.data);
-      setDataSource(result.source);
-    } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Failed to run EOD review.");
-    } finally {
-      setIsRunningEod(false);
-    }
-  };
-
-  const handleExportStrategy = async () => {
-    if (!activeStrategy) {
-      return;
-    }
-    setActionError(null);
-    setIsExporting(true);
-    try {
-      const result = await exportSanitizedStrategy({
-        strategy: activeStrategy,
-        riskProfile: null,
+      setYamlStatus({
+        message: `Validated & loaded '${res.data.display_name}' (${res.data.trailing_drawdown_mode}).`,
+        isError: false,
       });
-      setExportedYaml(result.data);
-      setDataSource(result.source);
     } catch (err) {
-      setActionError(
-        err instanceof Error ? err.message : "Failed to export sanitized strategy YAML."
-      );
-    } finally {
-      setIsExporting(false);
-    }
-  };
-
-  const handleSaveRoute = async (updatedRoute: LLMRouteConfig) => {
-    setRoutingError(null);
-    setSavingTaskType(updatedRoute.task_type);
-    try {
-      const result = await updateRoutingConfig(updatedRoute);
-      setRoutingConfigs(result.data);
-      setLastSavedTaskType(updatedRoute.task_type);
-      setDataSource(result.source);
-    } catch (err) {
-      setRoutingError(
-        err instanceof Error ? err.message : "Failed to save LiteLLM routing config."
-      );
-    } finally {
-      setSavingTaskType(null);
-    }
-  };
-
-  const handleRegisterExtension = async (manifest: ExtensionManifest) => {
-    setExtensionError(null);
-    setIsRegisteringExtension(true);
-    try {
-      const result = await registerScorerExtension(manifest);
-      setExtensions((prev) => {
-        const exists = prev.some((ext) => ext.extension_id === result.data.extension_id);
-        if (exists) {
-          return prev.map((ext) =>
-            ext.extension_id === result.data.extension_id ? result.data : ext
-          );
-        }
-        return [...prev, result.data];
+      setYamlStatus({
+        message: err instanceof Error ? err.message : "Failed to validate RuleProfile YAML.",
+        isError: true,
       });
-      if (result.data.port === "model_scorer") {
-        setSelectedScorerId(result.data.extension_id);
-      }
-      setDataSource(result.source);
-    } catch (err) {
-      setExtensionError(
-        err instanceof Error ? err.message : "Failed to register extension."
-      );
-      throw err;
-    } finally {
-      setIsRegisteringExtension(false);
     }
   };
+
+  const handleOpenProof = async (proofId: string) => {
+    setProofOpen(true);
+    setProofError(null);
+    setProofRecord(null);
+    try {
+      const res = await fetchProofRecord(proofId);
+      setProofRecord(res.data);
+      setDataSource(res.source);
+    } catch (err) {
+      setProofError(err instanceof Error ? err.message : "Failed to load proof record.");
+    }
+  };
+
+  const handleLogOutcome = async (kind: "WIN" | "LOSS" | "SKIP") => {
+    const plan = envelope?.account_plans[0];
+    if (!plan || !envelope) return;
+    const delta =
+      kind === "WIN"
+        ? plan.projected_reward_usd
+        : kind === "LOSS"
+          ? -plan.dollar_risk_usd
+          : 0;
+    const label =
+      kind === "WIN"
+        ? `Won +${plan.applied_r_multiple.toFixed(1)}R`
+        : kind === "LOSS"
+          ? "Lost -1R"
+          : "Skipped";
+
+    const nextDaily = Math.round((activeAccount.realized_daily_pnl_usd + delta) * 100) / 100;
+    const nextBalance = Math.max(1, Math.round((activeAccount.current_balance_usd + delta) * 100) / 100);
+    const nextHwm = Math.max(activeAccount.high_water_mark_usd, nextBalance);
+    const rawFloor = nextHwm - (activeProfile.max_trailing_drawdown_usd ?? 2000);
+    const next: AccountState = {
+      ...activeAccount,
+      current_balance_usd: nextBalance,
+      high_water_mark_usd: nextHwm,
+      realized_daily_pnl_usd: nextDaily,
+      remaining_daily_loss_usd: Math.round(activeProfile.max_daily_loss_usd + nextDaily),
+      distance_to_drawdown_floor_usd: Math.round(nextBalance - rawFloor),
+      trades_taken_today: activeAccount.trades_taken_today + (kind === "SKIP" ? 0 : 1),
+    };
+    await persistAccount(next);
+    setHistory((prev) => [
+      {
+        entryId: `${Date.now()}-${prev.length}`,
+        label,
+        setup: `${plan.recommended_contracts}x ${plan.execution_symbol} · ${timeframe} ORB`,
+        deltaUsd: delta,
+        proofId: envelope.setup.proof_id,
+      },
+      ...prev,
+    ]);
+    setEnvelope(null);
+    setHeartbeat(`Outcome logged (${label}) — back on watch.`);
+  };
+
+  const remainingDaily = Math.round(
+    activeProfile.max_daily_loss_usd + activeAccount.realized_daily_pnl_usd
+  );
+  const showCad = activeAccount.display_currency === "USD_WITH_CAD";
+  const shortProfileName = activeProfile.display_name
+    .replace(" Combine", "")
+    .replace(" (V1 Learning)", "");
 
   return (
     <div className="min-h-screen bg-[#06090f] text-slate-100">
-      <header className="border-b border-slate-800 bg-[#06090f]">
-        <div className="mx-auto flex w-full max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-3">
+      <header className="border-b border-slate-800/80">
+        <div className="mx-auto flex max-w-[680px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <div className="flex min-w-0 flex-wrap items-center gap-2.5">
             <svg
-              width="28"
-              height="28"
-              viewBox="0 0 28 28"
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
               fill="none"
               aria-hidden="true"
               className="shrink-0"
             >
-              <rect
-                x="1"
-                y="1"
-                width="26"
-                height="26"
-                rx="4"
-                stroke="#1e293b"
-                strokeWidth="1.5"
-                fill="#0b111d"
-              />
               <path
-                d="M7 18.5V13.5M12 18.5V9.5M17 18.5V12M22 18.5V7.5"
+                d="M5 17V12M10 17V7M15 17V10M20 17V5"
                 stroke="#10b981"
                 strokeWidth="2"
                 strokeLinecap="round"
               />
             </svg>
-            <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-              <h1 className="text-lg font-semibold tracking-tight text-slate-50">
-                FastPath
-              </h1>
-              <span className="text-xs font-medium text-slate-400">
-                by Rockson Probabilities
-              </span>
-            </div>
+            <h1 className="text-sm font-semibold tracking-tight text-slate-50">FastPath</h1>
+            <button
+              id="btn-header-prop-pill"
+              type="button"
+              onClick={() => setActiveTab("config")}
+              className="max-w-[290px] truncate rounded-full border border-slate-700 bg-slate-900 px-3 py-1 font-mono text-xs text-slate-300 tabular-nums hover:border-emerald-500 hover:text-slate-100"
+            >
+              {shortProfileName} ·{" "}
+              {remainingDaily <= 0
+                ? "Limit reached"
+                : fmtPillMoney(remainingDaily, showCad, activeAccount.fx_usd_to_cad_display)}
+            </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 font-mono text-[11px] font-medium text-amber-300">
-              <Lock className="h-3 w-3" aria-hidden="true" />
-              HITL NON-EXECUTING WORKSTATION
-            </span>
-            <span
-              data-testid="connection-mode-badge"
-              className={`rounded border px-2.5 py-1 font-mono text-[11px] ${
-                dataSource === "live"
-                  ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
-                  : "border-slate-700 bg-slate-900 text-slate-300"
-              }`}
+          <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1" role="tablist" aria-label="Workspace views">
+              <button
+                id="btn-tab-live"
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "live"}
+                onClick={() => setActiveTab("live")}
+                className={`rounded-full border px-3 py-1 text-xs font-medium ${
+                  activeTab === "live"
+                    ? "border-emerald-500 bg-emerald-500/15 text-slate-50"
+                    : "border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-100"
+                }`}
+              >
+                Live Watch
+              </button>
+              <button
+                id="btn-tab-config"
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "config"}
+                onClick={() => setActiveTab("config")}
+                className={`rounded-full border px-3 py-1 text-xs font-medium ${
+                  activeTab === "config"
+                    ? "border-emerald-500 bg-emerald-500/15 text-slate-50"
+                    : "border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-100"
+                }`}
+              >
+                Configure
+              </button>
+            </div>
+            <button
+              id="btn-open-history"
+              type="button"
+              onClick={() => setHistoryOpen(true)}
+              className="whitespace-nowrap text-xs text-slate-400 underline decoration-slate-700 underline-offset-4 hover:text-slate-100"
             >
-              {dataSource === "live" ? "FastAPI Live" : "Standalone Offline Mode"}
-            </span>
+              History ({history.length})
+            </button>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto flex w-full max-w-[1440px] flex-col gap-4 px-4 py-4 sm:px-6">
-        <ProviderCapabilitiesBar providers={providers} isLoading={isBootstrapping} />
-
-        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
-          <div className="lg:col-span-8">
-            <RecommendationFeed
-              recommendations={recommendations}
-              canDraftOrders={canDraftOrders}
-              draftingCardId={draftingCardId}
-              isSimulating={isSimulating}
-              isRunningEod={isRunningEod}
-              eodReview={eodReview}
-              activeStrategyName={activeStrategy?.name ?? selectedStrategyId}
-              activeRiskProfileName={activeRiskProfile?.name ?? selectedRiskProfileId}
-              actionError={actionError}
-              onSimulateWebhook={() => void handleSimulateWebhook()}
-              onDraftTicket={(cardId) => void handleDraftTicket(cardId)}
-              onRunEodReview={() => void handleRunEodReview()}
-            />
-          </div>
-
-          <div className="flex flex-col gap-4 lg:col-span-4">
-            <StrategyRiskSelector
-              strategies={strategies}
-              riskProfiles={riskProfiles}
-              selectedStrategyId={selectedStrategyId}
-              selectedRiskProfileId={selectedRiskProfileId}
-              onSelectStrategy={(id) => {
-                setSelectedStrategyId(id);
-                setExportedYaml(null);
-              }}
-              onSelectRiskProfile={(id) => setSelectedRiskProfileId(id)}
-              onExportStrategy={() => void handleExportStrategy()}
-              exportedYaml={exportedYaml}
-              isExporting={isExporting}
-            />
-
-            <ModelRoutingPanel
-              routes={routingConfigs}
-              savingTaskType={savingTaskType}
-              lastSavedTaskType={lastSavedTaskType}
-              serverError={routingError}
-              onSaveRoute={handleSaveRoute}
-            />
-          </div>
+      <main className="mx-auto max-w-[680px] px-4 pt-6 pb-16 sm:px-6 sm:pt-8">
+        <div className="mb-4 flex items-center justify-between text-xs text-slate-500">
+          <span>by Rockson Probabilities · HITL non-executing co-pilot</span>
+          <span
+            data-testid="watchman-mode-badge"
+            className="font-mono text-xs text-slate-400"
+          >
+            {dataSource === "live" ? "FastAPI Live" : "Standalone Offline"}
+          </span>
         </div>
 
-        <ExtensionHubPanel
-          extensions={extensions}
-          selectedScorerId={selectedScorerId}
-          overlay={visualizationOverlay}
-          activeSymbol={activeOverlayCard?.symbol ?? activeStrategy?.instruments[0] ?? "ES"}
-          activeCardId={activeOverlayCard?.card_id ?? null}
-          isRefreshingOverlay={isRefreshingOverlay}
-          isRegistering={isRegisteringExtension}
-          serverError={extensionError}
-          onSelectScorer={(extensionId) => setSelectedScorerId(extensionId)}
-          onRefreshOverlay={() => void refreshOverlayForCard(activeOverlayCard, true)}
-          onRegisterExtension={handleRegisterExtension}
-        />
+        {activeTab === "live" ? (
+          <LiveWatchView
+            symbol={symbol}
+            timeframe={timeframe}
+            minGrade={minGrade}
+            htfEnabled={htfEnabled}
+            pushEnabled={pushEnabled}
+            slackEnabled={slackEnabled}
+            isLive={isLive}
+            isEvaluating={isEvaluating}
+            activeAccount={activeAccount}
+            activeProfile={activeProfile}
+            envelope={envelope}
+            inputBars={inputBars}
+            heartbeatMessage={heartbeat}
+            alertTimeEt={alertTimeEt}
+            whyOpen={whyOpen}
+            onTogglePause={() => setIsLive((prev) => !prev)}
+            onToggleWhy={() => setWhyOpen((prev) => !prev)}
+            onBackToWatch={() => setEnvelope(null)}
+            onOpenProof={(proofId) => void handleOpenProof(proofId)}
+            onOpenConfig={() => setActiveTab("config")}
+            onEvaluateFixture={(fid) => void handleEvaluateFixture(fid)}
+            onLogOutcome={(kind) => void handleLogOutcome(kind)}
+          />
+        ) : (
+          <ConfigureView
+            symbol={symbol}
+            timeframe={timeframe}
+            minGrade={minGrade}
+            htfEnabled={htfEnabled}
+            pushEnabled={pushEnabled}
+            slackEnabled={slackEnabled}
+            ruleProfiles={ruleProfiles}
+            activeAccount={activeAccount}
+            activeProfile={activeProfile}
+            yamlStatus={yamlStatus}
+            onChangeSymbol={setSymbol}
+            onChangeTimeframe={setTimeframe}
+            onChangeMinGrade={setMinGrade}
+            onToggleHtf={() => setHtfEnabled((prev) => !prev)}
+            onTogglePush={() => setPushEnabled((prev) => !prev)}
+            onToggleSlack={() => setSlackEnabled((prev) => !prev)}
+            onToggleCad={() =>
+              void persistAccount({
+                ...activeAccount,
+                display_currency: showCad ? "USD_ONLY" : "USD_WITH_CAD",
+              })
+            }
+            onSelectRuleProfile={(id) => void handleSelectRuleProfile(id)}
+            onChangeAccountStage={(stage) => void handleChangeAccountStage(stage)}
+            onUpdateAccountNumbers={(patch) => void handleUpdateAccountNumbers(patch)}
+            onImportYaml={handleImportYaml}
+          />
+        )}
       </main>
+
+      <ProofModal
+        isOpen={proofOpen}
+        record={proofRecord}
+        error={proofError}
+        onClose={() => setProofOpen(false)}
+      />
+
+      <HistoryModal
+        isOpen={historyOpen}
+        entries={history}
+        showCad={showCad}
+        fxRate={activeAccount.fx_usd_to_cad_display}
+        onReset={() => {
+          setHistory([]);
+          setEnvelope(null);
+          void persistAccount({
+            ...FALLBACK_ACCOUNT,
+            rule_profile_id: activeAccount.rule_profile_id,
+            label: activeProfile.display_name,
+            remaining_daily_loss_usd: Math.round(activeProfile.max_daily_loss_usd - 150),
+          });
+        }}
+        onClose={() => setHistoryOpen(false)}
+      />
     </div>
   );
 }

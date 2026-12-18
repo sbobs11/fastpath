@@ -1,0 +1,528 @@
+"""State-aware 1 -> N AccountEvaluator and sanitized RuleProfile YAML loader."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from datetime import datetime, time
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+import yaml
+
+from backend.api.sanitizer import _INLINE_SECRET_PATTERNS, _is_sensitive_key
+from backend.core.patterns import round_to_tick
+from backend.core.schemas import (
+    DEFAULT_FUTURES_CONTRACTS,
+    AccountRoutingDecision,
+    AccountState,
+    FuturesContractSpec,
+    FuturesRootSymbol,
+    PortfolioRoutingPolicy,
+    RuleProfile,
+    ScheduledCatalystWindow,
+    SetupEvaluationEnvelope,
+    TailoredOrderPlan,
+    TradeSetup,
+)
+
+_ET_ZONE = ZoneInfo("America/New_York")
+
+
+class RuleProfileSanitizationError(ValueError):
+    """Raised when an imported RuleProfile YAML contains forbidden secret or account keys."""
+
+
+def _scan_forbidden_yaml_content(value: Any, path_prefix: str = "") -> None:
+    if isinstance(value, Mapping):
+        for raw_key, nested_val in value.items():
+            key_str = str(raw_key)
+            full_path = f"{path_prefix}.{key_str}" if path_prefix else key_str
+            if _is_sensitive_key(key_str):
+                raise RuleProfileSanitizationError(
+                    f"Forbidden credential or account field '{full_path}' in RuleProfile YAML."
+                )
+            _scan_forbidden_yaml_content(nested_val, full_path)
+    elif isinstance(value, list):
+        for idx, item in enumerate(value):
+            _scan_forbidden_yaml_content(item, f"{path_prefix}[{idx}]")
+    elif isinstance(value, str):
+        for pattern in _INLINE_SECRET_PATTERNS:
+            if pattern.search(value):
+                raise RuleProfileSanitizationError(
+                    f"Inline secret pattern detected inside '{path_prefix or 'root'}'."
+                )
+
+
+def parse_rule_profile_yaml(yaml_content: str) -> RuleProfile:
+    """Strictly sanitize and validate a declarative RuleProfile YAML string."""
+    parsed = yaml.safe_load(yaml_content)
+    if not isinstance(parsed, Mapping):
+        raise ValueError("RuleProfile YAML must parse to a mapping object.")
+    _scan_forbidden_yaml_content(parsed)
+    return RuleProfile.model_validate(parsed)
+
+
+def load_rule_profile_yaml(path: Path) -> RuleProfile:
+    """Load, sanitize, and validate a RuleProfile YAML file from disk."""
+    return parse_rule_profile_yaml(path.read_text(encoding="utf-8"))
+
+
+def _parse_flatten_time_et(value: str) -> time | None:
+    cleaned = value.upper().replace("ET", "").strip()
+    parts = cleaned.split(":")
+    if len(parts) != 2:
+        return None
+    try:
+        hour = int(parts[0])
+        minute = int(parts[1])
+        return time(hour=hour, minute=minute)
+    except ValueError:
+        return None
+
+
+def _is_within_flatten_cutoff(clock_utc: datetime, flatten_et_str: str | None) -> bool:
+    if not flatten_et_str:
+        return False
+    cutoff = _parse_flatten_time_et(flatten_et_str)
+    if cutoff is None:
+        return False
+    et_now = clock_utc.astimezone(_ET_ZONE)
+    now_minutes = et_now.hour * 60 + et_now.minute
+    cutoff_minutes = cutoff.hour * 60 + cutoff.minute
+    # Block new intraday entries starting 15 minutes before mandatory flatten up to 17:00 ET.
+    return (cutoff_minutes - 15) <= now_minutes < (17 * 60)
+
+
+def _is_in_news_blackout(
+    clock_utc: datetime,
+    blackout_minutes: int,
+    catalysts: Sequence[ScheduledCatalystWindow],
+) -> ScheduledCatalystWindow | None:
+    if blackout_minutes <= 0 or not catalysts:
+        return None
+    window_seconds = blackout_minutes * 60.0
+    for catalyst in catalysts:
+        if catalyst.impact != "high":
+            continue
+        delta = abs((clock_utc - catalyst.release_at_utc).total_seconds())
+        if delta <= window_seconds:
+            return catalyst
+    return None
+
+
+def _effective_contract_caps(
+    profile: RuleProfile,
+    current_balance_usd: float,
+) -> tuple[int, int]:
+    max_micro = profile.max_micro_contracts
+    max_mini = profile.max_mini_contracts
+    if profile.scaling_tiers:
+        profit_buffer = max(0.0, current_balance_usd - profile.starting_equity_usd)
+        eligible = [
+            tier for tier in profile.scaling_tiers if profit_buffer >= tier.min_profit_buffer_usd
+        ]
+        if eligible:
+            best = max(eligible, key=lambda tier: tier.min_profit_buffer_usd)
+            max_micro = min(max_micro, best.max_micro_contracts)
+            max_mini = min(max_mini, best.max_mini_contracts)
+    return max_micro, max_mini
+
+
+def _non_actionable_plan(
+    *,
+    setup: TradeSetup,
+    account: AccountState,
+    decision: AccountRoutingDecision,
+    suitability_score: float,
+    remaining_daily: float,
+    remaining_dd: float,
+    rationale: str,
+    applied_r: float = 2.0,
+) -> TailoredOrderPlan:
+    spec = DEFAULT_FUTURES_CONTRACTS[setup.symbol]
+    direction_sign = 1.0 if setup.direction == "long" else -1.0
+    take_profit = round_to_tick(
+        setup.reference_entry_price + direction_sign * setup.stop_distance_points * applied_r,
+        spec.tick_size,
+    )
+    target_ticks = max(1, round(setup.stop_ticks * applied_r))
+    return TailoredOrderPlan(
+        plan_id=f"pln-{uuid4().hex[:12]}",
+        setup_id=setup.setup_id,
+        account_id=account.account_id,
+        account_label=account.label,
+        account_stage=account.account_stage,
+        routing_decision=decision,
+        suitability_score=suitability_score,
+        hitl_locked=True,
+        execution_symbol=setup.symbol,
+        downshifted_from_symbol=None,
+        recommended_contracts=0,
+        entry_price=setup.reference_entry_price,
+        stop_loss_price=setup.structural_stop_price,
+        take_profit_price=take_profit,
+        stop_ticks=setup.stop_ticks,
+        target_ticks=target_ticks,
+        applied_r_multiple=applied_r,
+        dollar_risk_usd=0.0,
+        projected_reward_usd=0.0,
+        pct_of_dd_floor_risked=0.0,
+        post_stop_daily_buffer_usd=round(remaining_daily, 2),
+        post_stop_dd_buffer_usd=round(remaining_dd, 2),
+        tailoring_rationale=rationale,
+        order_ticket_draft=None,
+    )
+
+
+class AccountEvaluator:
+    """Maps one account-agnostic TradeSetup across 1..N (RuleProfile, AccountState) pairs."""
+
+    def evaluate_portfolio(
+        self,
+        *,
+        setup: TradeSetup,
+        accounts: Sequence[tuple[RuleProfile, AccountState]],
+        routing_policy: PortfolioRoutingPolicy | None = None,
+        clock_utc: datetime | None = None,
+        catalysts: Sequence[ScheduledCatalystWindow] = (),
+    ) -> tuple[SetupEvaluationEnvelope, list[str]]:
+        """Return a SetupEvaluationEnvelope and audit traces with 0 extra AI tokens."""
+        if not accounts:
+            raise ValueError("At least one (RuleProfile, AccountState) pair is required.")
+
+        policy = routing_policy or PortfolioRoutingPolicy(
+            mode="single_active",
+            max_correlated_accounts_per_setup=1,
+            enable_rotation_queue=False,
+        )
+        ordered = (
+            sorted(accounts, key=lambda pair: (pair[1].priority_rank, pair[1].account_id))
+            if policy.mode == "multi_account_tailored"
+            else list(accounts)
+        )
+
+        plans: list[TailoredOrderPlan] = []
+        traces: list[str] = []
+        portfolio_warnings: list[str] = []
+        actionable_count = 0
+        cumulative_risk_usd = 0.0
+
+        for profile, account in ordered:
+            effective_daily_pnl = account.realized_daily_pnl_usd + (
+                account.unrealized_open_pnl_usd
+                if profile.trailing_drawdown_mode == "intraday_unrealized"
+                else 0.0
+            )
+            remaining_daily = round(profile.max_daily_loss_usd + effective_daily_pnl, 2)
+
+            if profile.max_trailing_drawdown_usd is not None:
+                raw_floor = account.high_water_mark_usd - profile.max_trailing_drawdown_usd
+                if profile.drawdown_lock_equity_usd is not None:
+                    floor = min(raw_floor, profile.drawdown_lock_equity_usd)
+                else:
+                    floor = raw_floor
+                eff_equity = account.current_balance_usd + (
+                    account.unrealized_open_pnl_usd
+                    if profile.trailing_drawdown_mode == "intraday_unrealized"
+                    else 0.0
+                )
+                remaining_dd = round(eff_equity - floor, 2)
+            else:
+                remaining_dd = round(account.distance_to_drawdown_floor_usd, 2)
+
+            plan = self._evaluate_single(
+                setup=setup,
+                profile=profile,
+                account=account,
+                remaining_daily=remaining_daily,
+                remaining_dd=remaining_dd,
+                clock_utc=clock_utc,
+                catalysts=catalysts,
+            )
+
+            # Enforce multi-account correlated-risk & rotation queue caps
+            if (
+                policy.mode == "multi_account_tailored"
+                and plan.recommended_contracts >= 1
+                and (
+                    actionable_count >= policy.max_correlated_accounts_per_setup
+                    or (
+                        policy.max_portfolio_dollar_risk_usd is not None
+                        and cumulative_risk_usd + plan.dollar_risk_usd
+                        > policy.max_portfolio_dollar_risk_usd
+                    )
+                )
+            ):
+                queue_reason = (
+                    f"Queued under anti-correlation cap "
+                    f"({actionable_count}/{policy.max_correlated_accounts_per_setup} "
+                    f"accounts filled on this {setup.symbol} setup)."
+                )
+                plan = _non_actionable_plan(
+                    setup=setup,
+                    account=account,
+                    decision="QUEUED_ROTATION_GUARD",
+                    suitability_score=round(min(0.75, plan.suitability_score), 2),
+                    remaining_daily=remaining_daily,
+                    remaining_dd=remaining_dd,
+                    rationale=queue_reason,
+                    applied_r=plan.applied_r_multiple,
+                )
+                portfolio_warnings.append(
+                    f"{account.label}: deferred by correlated-risk cap ({setup.symbol})."
+                )
+
+            if plan.recommended_contracts >= 1:
+                actionable_count += 1
+                cumulative_risk_usd = round(cumulative_risk_usd + plan.dollar_risk_usd, 2)
+
+            plans.append(plan)
+            traces.append(
+                f"{account.label} [{account.account_stage}] -> {plan.routing_decision}: "
+                f"{plan.recommended_contracts}x {plan.execution_symbol} "
+                f"(risk=${plan.dollar_risk_usd:.2f}, R={plan.applied_r_multiple:.2f}) — "
+                f"{plan.tailoring_rationale}"
+            )
+
+        evaluated_at = clock_utc or setup.evaluated_at_utc
+        envelope = SetupEvaluationEnvelope(
+            envelope_id=f"env-{uuid4().hex[:12]}",
+            evaluated_at_utc=evaluated_at,
+            setup=setup,
+            routing_policy=policy,
+            account_plans=plans,
+            portfolio_warnings=portfolio_warnings,
+        )
+        return envelope, traces
+
+    def _evaluate_single(
+        self,
+        *,
+        setup: TradeSetup,
+        profile: RuleProfile,
+        account: AccountState,
+        remaining_daily: float,
+        remaining_dd: float,
+        clock_utc: datetime | None,
+        catalysts: Sequence[ScheduledCatalystWindow],
+    ) -> TailoredOrderPlan:
+        # 1. Hard circuit breakers & session cutoffs
+        if remaining_daily <= 0.0:
+            return _non_actionable_plan(
+                setup=setup,
+                account=account,
+                decision="BLOCKED_CIRCUIT_BREAKER",
+                suitability_score=0.0,
+                remaining_daily=remaining_daily,
+                remaining_dd=remaining_dd,
+                rationale=(
+                    f"Daily loss circuit breaker triggered "
+                    f"(remaining buffer: ${remaining_daily:.2f})."
+                ),
+            )
+        if remaining_dd <= 0.0:
+            return _non_actionable_plan(
+                setup=setup,
+                account=account,
+                decision="BLOCKED_CIRCUIT_BREAKER",
+                suitability_score=0.0,
+                remaining_daily=remaining_daily,
+                remaining_dd=remaining_dd,
+                rationale=(
+                    f"Drawdown floor circuit breaker triggered "
+                    f"(remaining buffer: ${remaining_dd:.2f})."
+                ),
+            )
+        if account.open_positions_count >= profile.max_concurrent_positions:
+            return _non_actionable_plan(
+                setup=setup,
+                account=account,
+                decision="BLOCKED_CIRCUIT_BREAKER",
+                suitability_score=0.0,
+                remaining_daily=remaining_daily,
+                remaining_dd=remaining_dd,
+                rationale=(
+                    f"Max concurrent positions reached "
+                    f"({account.open_positions_count}/{profile.max_concurrent_positions})."
+                ),
+            )
+        if clock_utc is not None and _is_within_flatten_cutoff(
+            clock_utc, profile.mandatory_flatten_time_et
+        ):
+            return _non_actionable_plan(
+                setup=setup,
+                account=account,
+                decision="BLOCKED_CIRCUIT_BREAKER",
+                suitability_score=0.0,
+                remaining_daily=remaining_daily,
+                remaining_dd=remaining_dd,
+                rationale=(
+                    f"Mandatory flatten cutoff approaching "
+                    f"({profile.mandatory_flatten_time_et} ET)."
+                ),
+            )
+        if clock_utc is not None:
+            active_catalyst = _is_in_news_blackout(
+                clock_utc, profile.news_blackout_minutes, catalysts
+            )
+            if active_catalyst is not None:
+                return _non_actionable_plan(
+                    setup=setup,
+                    account=account,
+                    decision="BLOCKED_CIRCUIT_BREAKER",
+                    suitability_score=0.0,
+                    remaining_daily=remaining_daily,
+                    remaining_dd=remaining_dd,
+                    rationale=(
+                        f"Macro blackout window active for '{active_catalyst.label}' "
+                        f"(+/- {profile.news_blackout_minutes}m)."
+                    ),
+                )
+
+        # 2. Lifecycle stage tailoring
+        target_budget = account.risk_per_trade_override_usd or profile.default_risk_per_trade_usd
+        base_budget = max(0.0, min(target_budget, remaining_daily, remaining_dd))
+        applied_r = 2.0
+        decision: AccountRoutingDecision = "EXECUTE_MANUAL"
+        stage_notes: list[str] = []
+        suitability = round(min(0.98, max(0.50, setup.calibrated_probability + 0.16)), 2)
+
+        if account.account_stage == "FUNDED_PAYOUT_READY":
+            return _non_actionable_plan(
+                setup=setup,
+                account=account,
+                decision="SKIP_BUFFER_PRESERVATION",
+                suitability_score=0.15,
+                remaining_daily=remaining_daily,
+                remaining_dd=remaining_dd,
+                rationale="Variance shield: preserving payout-ready balance.",
+            )
+
+        if account.account_stage == "EVAL_NEAR_TARGET":
+            consistency_limit: float | None = None
+            if profile.profit_target_usd is not None and profile.consistency_cap_pct is not None:
+                consistency_limit = round(
+                    profile.profit_target_usd * (profile.consistency_cap_pct / 100.0), 2
+                )
+            if (
+                consistency_limit is not None
+                and account.realized_daily_pnl_usd >= consistency_limit
+            ):
+                return _non_actionable_plan(
+                    setup=setup,
+                    account=account,
+                    decision="SKIP_CONSISTENCY_GUARD",
+                    suitability_score=0.20,
+                    remaining_daily=remaining_daily,
+                    remaining_dd=remaining_dd,
+                    rationale=(
+                        f"Daily PnL ${account.realized_daily_pnl_usd:.2f} reached "
+                        f"consistency cap ${consistency_limit:.2f}."
+                    ),
+                )
+            base_budget = round(base_budget * 0.45, 2)
+            applied_r = min(1.33, max(profile.min_reward_to_risk, 1.25))
+            decision = "DOWNSIZED_FOR_STATE"
+            suitability = 0.84
+            stage_notes.append(
+                f"EVAL_NEAR_TARGET: downsized risk & {applied_r:.2f}R base-hit target "
+                "to protect consistency rule."
+            )
+        elif account.account_stage == "FUNDED_NEAR_FLOOR":
+            base_budget = round(base_budget * 0.35, 2)
+            applied_r = 1.5
+            decision = "DOWNSIZED_FOR_STATE"
+            suitability = 0.72
+            stage_notes.append(
+                "FUNDED_NEAR_FLOOR: strict minimum sizing shield protecting account lifespan."
+            )
+
+        # 3. Sizing & Automatic Mini -> Micro Downshift
+        max_micro, max_mini = _effective_contract_caps(profile, account.current_balance_usd)
+        req_spec: FuturesContractSpec = DEFAULT_FUTURES_CONTRACTS[setup.symbol]
+        exec_spec: FuturesContractSpec = req_spec
+        downshifted_from: FuturesRootSymbol | None = None
+
+        req_cap = max_mini if req_spec.micro_pair_symbol is not None else max_micro
+        per_unit_risk = setup.stop_distance_points * req_spec.point_value_usd
+        qty = (
+            min(req_cap, math.floor(base_budget / per_unit_risk)) if per_unit_risk > 0.0 else 0
+        )
+
+        if qty == 0 and req_spec.micro_pair_symbol is not None and base_budget > 0.0:
+            micro_spec = DEFAULT_FUTURES_CONTRACTS[req_spec.micro_pair_symbol]
+            micro_risk = setup.stop_distance_points * micro_spec.point_value_usd
+            micro_qty = (
+                min(max_micro, math.floor(base_budget / micro_risk)) if micro_risk > 0.0 else 0
+            )
+            if micro_qty >= profile.min_contracts:
+                exec_spec = micro_spec
+                per_unit_risk = micro_risk
+                qty = micro_qty
+                downshifted_from = req_spec.symbol
+                stage_notes.append(
+                    f"Auto-downshifted {req_spec.symbol} -> {micro_spec.symbol} "
+                    f"to fit ${base_budget:.2f} risk budget."
+                )
+
+        if qty < profile.min_contracts:
+            return _non_actionable_plan(
+                setup=setup,
+                account=account,
+                decision="BLOCKED_CIRCUIT_BREAKER",
+                suitability_score=0.0,
+                remaining_daily=remaining_daily,
+                remaining_dd=remaining_dd,
+                rationale=(
+                    f"Risk budget ${base_budget:.2f} is insufficient for minimum "
+                    f"{profile.min_contracts} {exec_spec.symbol} "
+                    f"(${per_unit_risk:.2f}/contract stop risk)."
+                ),
+                applied_r=applied_r,
+            )
+
+        dollar_risk = round(qty * per_unit_risk, 2)
+        projected_reward = round(dollar_risk * applied_r, 2)
+        direction_sign = 1.0 if setup.direction == "long" else -1.0
+        take_profit_price = round_to_tick(
+            setup.reference_entry_price
+            + direction_sign * setup.stop_distance_points * applied_r,
+            exec_spec.tick_size,
+        )
+        target_ticks = max(1, round(setup.stop_ticks * applied_r))
+        pct_dd_risked = round((dollar_risk / remaining_dd) * 100.0, 2) if remaining_dd > 0 else 0.0
+
+        if not stage_notes:
+            stage_notes.append(
+                f"Full {applied_r:.1f}R target capture ({pct_dd_risked:.1f}% of drawdown buffer)."
+            )
+
+        return TailoredOrderPlan(
+            plan_id=f"pln-{uuid4().hex[:12]}",
+            setup_id=setup.setup_id,
+            account_id=account.account_id,
+            account_label=account.label,
+            account_stage=account.account_stage,
+            routing_decision=decision,
+            suitability_score=suitability,
+            hitl_locked=True,
+            execution_symbol=exec_spec.symbol,
+            downshifted_from_symbol=downshifted_from,
+            recommended_contracts=qty,
+            entry_price=setup.reference_entry_price,
+            stop_loss_price=setup.structural_stop_price,
+            take_profit_price=take_profit_price,
+            stop_ticks=setup.stop_ticks,
+            target_ticks=target_ticks,
+            applied_r_multiple=applied_r,
+            dollar_risk_usd=dollar_risk,
+            projected_reward_usd=projected_reward,
+            pct_of_dd_floor_risked=pct_dd_risked,
+            post_stop_daily_buffer_usd=round(remaining_daily - dollar_risk, 2),
+            post_stop_dd_buffer_usd=round(remaining_dd - dollar_risk, 2),
+            tailoring_rationale=" ".join(stage_notes),
+            order_ticket_draft=None,
+        )

@@ -1,19 +1,31 @@
 import { z } from "zod";
 import {
   AccountRiskProfile,
+  AccountState,
+  AccountStateSchema,
   CapabilitiesManifest,
   CapabilitiesManifestSchema,
+  ClassicPatternId,
   EODReviewSummary,
   EODReviewSummarySchema,
   ExtensionManifest,
   ExtensionManifestSchema,
   ExtensionPort,
+  FuturesRootSymbol,
   LLMRouteConfig,
   LLMRouteConfigSchema,
+  OHLCVBar,
+  OHLCVBarSchema,
   OrderTicketDraft,
   OrderTicketDraftSchema,
   PortableStrategyBundle,
   PortableStrategyBundleSchema,
+  ProvenanceRecord,
+  ProvenanceRecordSchema,
+  RuleProfile,
+  RuleProfileSchema,
+  SetupEvaluationEnvelopeSchema,
+  SetupTimeframe,
   StrategiesCatalogResponse,
   StrategiesCatalogResponseSchema,
   StrategyDefinition,
@@ -22,6 +34,9 @@ import {
   VisualizationOverlayPayload,
   VisualizationOverlayPayloadSchema,
 } from "../types/contracts";
+import mnqCleanFixture from "../../../backend/tests/fixtures/mnq_5m_orb_clean.json";
+import mnqTrapFixture from "../../../backend/tests/fixtures/mnq_5m_wick_trap_chop.json";
+import nqWideFixture from "../../../backend/tests/fixtures/nq_5m_wide_atr_downshift.json";
 
 export type ApiDataSource = "live" | "offline";
 
@@ -1148,4 +1163,567 @@ export async function fetchVisualizationOverlay(params: {
     }
   );
 }
+
+// ---------------------------------------------------------------------------
+// Slice 1: Verdict Watchman API Client & Deterministic Offline Fallback
+// ---------------------------------------------------------------------------
+
+export const WatchmanStateResponseSchema = z
+  .object({
+    rule_profiles: z.array(RuleProfileSchema),
+    active_account: AccountStateSchema,
+    available_fixtures: z.array(z.string()),
+  })
+  .strict();
+export type WatchmanStateResponse = z.infer<typeof WatchmanStateResponseSchema>;
+
+export const EvaluateCloseResponseSchema = z
+  .object({
+    detected: z.boolean(),
+    proof_id: z.string().min(1),
+    heartbeat_message: z.string().min(1),
+    envelope: SetupEvaluationEnvelopeSchema.nullable().optional(),
+    input_bars: z.array(OHLCVBarSchema),
+  })
+  .strict();
+export type EvaluateCloseResponse = z.infer<typeof EvaluateCloseResponseSchema>;
+
+export interface EvaluateBarCloseRequest {
+  symbol: FuturesRootSymbol;
+  timeframe: SetupTimeframe;
+  pattern_id?: ClassicPatternId;
+  min_rvol?: number;
+  fixture_id: "mnq_5m_orb_clean" | "mnq_5m_wick_trap_chop" | "nq_5m_wide_atr_downshift";
+  slice_len?: number;
+  account_state?: AccountState;
+}
+
+const OFFLINE_RULE_PROFILES: RuleProfile[] = [
+  RuleProfileSchema.parse({
+    profile_id: "ibkr_paper_learning",
+    firm_name: "IBKR",
+    display_name: "IBKR Paper (V1 Learning)",
+    profile_type: "personal_compounding",
+    platform_target: "ibkr_paper",
+    starting_equity_usd: 50000.0,
+    trailing_drawdown_mode: "static",
+    max_trailing_drawdown_usd: 2500.0,
+    max_daily_loss_usd: 1000.0,
+    daily_loss_mode: "personal_guardrail",
+    default_risk_per_trade_usd: 150.0,
+    execution_constraint: "ibkr_paper_untransmitted",
+  }),
+  RuleProfileSchema.parse({
+    profile_id: "prop_topstep_50k",
+    firm_name: "Topstep",
+    display_name: "Topstep 50K Combine",
+    profile_type: "prop_firm_guardrails",
+    platform_target: "topstepx",
+    starting_equity_usd: 50000.0,
+    trailing_drawdown_mode: "eod_realized",
+    max_trailing_drawdown_usd: 2000.0,
+    max_daily_loss_usd: 1000.0,
+    daily_loss_mode: "soft_daily_pause",
+    profit_target_usd: 3000.0,
+    consistency_cap_pct: 50.0,
+    default_risk_per_trade_usd: 150.0,
+    mandatory_flatten_time_et: "16:45",
+    news_blackout_minutes: 5,
+  }),
+  RuleProfileSchema.parse({
+    profile_id: "prop_mffu_50k",
+    firm_name: "My Funded Futures",
+    display_name: "My Funded Futures 50K",
+    profile_type: "prop_firm_guardrails",
+    platform_target: "tradovate",
+    starting_equity_usd: 50000.0,
+    trailing_drawdown_mode: "eod_realized",
+    max_trailing_drawdown_usd: 2000.0,
+    drawdown_lock_equity_usd: 50100.0,
+    max_daily_loss_usd: 1200.0,
+    daily_loss_mode: "soft_daily_pause",
+    profit_target_usd: 3000.0,
+    consistency_cap_pct: 40.0,
+    default_risk_per_trade_usd: 150.0,
+    mandatory_flatten_time_et: "16:45",
+    news_blackout_minutes: 5,
+  }),
+  RuleProfileSchema.parse({
+    profile_id: "prop_bulenox_50k",
+    firm_name: "Bulenox",
+    display_name: "Bulenox 50K",
+    profile_type: "prop_firm_guardrails",
+    platform_target: "ninjatrader",
+    starting_equity_usd: 50000.0,
+    trailing_drawdown_mode: "intraday_unrealized",
+    max_trailing_drawdown_usd: 2500.0,
+    drawdown_lock_equity_usd: 50100.0,
+    max_daily_loss_usd: 1000.0,
+    daily_loss_mode: "hard_breach",
+    profit_target_usd: 3000.0,
+    consistency_cap_pct: 40.0,
+    default_risk_per_trade_usd: 150.0,
+    mandatory_flatten_time_et: "16:45",
+    news_blackout_minutes: 5,
+  }),
+];
+
+const OFFLINE_DEFAULT_ACCOUNT: AccountState = AccountStateSchema.parse({
+  account_id: "acc-v1-primary",
+  label: "Topstep 50K Combine",
+  rule_profile_id: "prop_topstep_50k",
+  account_stage: "EVAL_FRESH",
+  enabled_for_scanning: true,
+  priority_rank: 1,
+  current_balance_usd: 50400.0,
+  high_water_mark_usd: 50800.0,
+  realized_daily_pnl_usd: -150.0,
+  unrealized_open_pnl_usd: 0.0,
+  distance_to_drawdown_floor_usd: 1600.0,
+  remaining_daily_loss_usd: 850.0,
+  remaining_to_target_usd: 2600.0,
+  display_currency: "USD_WITH_CAD",
+  fx_usd_to_cad_display: 1.38,
+});
+
+const CONTRACT_SPECS: Record<
+  FuturesRootSymbol,
+  { pointValue: number; tickSize: number; frontMonth: string; microPair: FuturesRootSymbol | null }
+> = {
+  MNQ: { pointValue: 2.0, tickSize: 0.25, frontMonth: "MNQH27", microPair: null },
+  NQ: { pointValue: 20.0, tickSize: 0.25, frontMonth: "NQH27", microPair: "MNQ" },
+  MES: { pointValue: 5.0, tickSize: 0.25, frontMonth: "MESH27", microPair: null },
+  ES: { pointValue: 50.0, tickSize: 0.25, frontMonth: "ESH27", microPair: "MES" },
+};
+
+const FIXTURE_MAP: Record<
+  EvaluateBarCloseRequest["fixture_id"],
+  { symbol: string; expected_orb_high: number; expected_orb_low: number; bars: OHLCVBar[] }
+> = {
+  mnq_5m_orb_clean: {
+    ...mnqCleanFixture,
+    bars: mnqCleanFixture.bars.map((b) => OHLCVBarSchema.parse(b)),
+  },
+  mnq_5m_wick_trap_chop: {
+    ...mnqTrapFixture,
+    bars: mnqTrapFixture.bars.map((b) => OHLCVBarSchema.parse(b)),
+  },
+  nq_5m_wide_atr_downshift: {
+    ...nqWideFixture,
+    bars: nqWideFixture.bars.map((b) => OHLCVBarSchema.parse(b)),
+  },
+};
+
+const offlineWatchman = {
+  ruleProfiles: structuredClone(OFFLINE_RULE_PROFILES),
+  activeAccount: structuredClone(OFFLINE_DEFAULT_ACCOUNT),
+  proofs: new Map<string, ProvenanceRecord>(),
+};
+
+export function resetOfflineWatchmanState(): void {
+  offlineWatchman.ruleProfiles = structuredClone(OFFLINE_RULE_PROFILES);
+  offlineWatchman.activeAccount = structuredClone(OFFLINE_DEFAULT_ACCOUNT);
+  offlineWatchman.proofs.clear();
+}
+
+function roundTick(price: number, tick: number): number {
+  return Math.round(Math.round(price / tick) * tick * 10000) / 10000;
+}
+
+function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseResponse {
+  const fixture = FIXTURE_MAP[req.fixture_id];
+  const bars = fixture.bars.slice(0, req.slice_len ?? 8);
+  const symbol: FuturesRootSymbol =
+    req.symbol === "MNQ" && fixture.symbol === "NQ" ? "NQ" : req.symbol;
+  const spec = CONTRACT_SPECS[symbol];
+  const proofId = `prf-off-${req.fixture_id}-${Date.now().toString(36)}`;
+  const last = bars[bars.length - 1];
+  const orbHigh = Math.max(...bars.slice(0, 3).map((b) => b.high));
+  const orbLow = Math.min(...bars.slice(0, 3).map((b) => b.low));
+  const orbMid = roundTick((orbHigh + orbLow) / 2, spec.tickSize);
+
+  const priorMeanVol =
+    bars.slice(0, -1).reduce((acc, b) => acc + b.volume, 0) / Math.max(1, bars.length - 1);
+  const rvol = priorMeanVol > 0 ? last.volume / priorMeanVol : 1.0;
+
+  let vwapNum = 0;
+  let vwapDen = 0;
+  for (const b of bars) {
+    vwapNum += ((b.high + b.low + b.close) / 3) * b.volume;
+    vwapDen += b.volume;
+  }
+  const vwap = vwapDen > 0 ? vwapNum / vwapDen : last.close;
+  const barRange = Math.max(last.high - last.low, spec.tickSize);
+  const upperWickRatio = (last.high - Math.max(last.open, last.close)) / barRange;
+
+  const isCleanLong =
+    last.close > orbHigh &&
+    last.close >= vwap &&
+    rvol >= (req.min_rvol ?? 1.3) &&
+    upperWickRatio < 0.55;
+
+  if (!isCleanLong) {
+    const reason =
+      last.close <= orbHigh
+        ? `Close ${last.close.toFixed(2)} remains inside 15m ORB box (${orbLow.toFixed(2)} - ${orbHigh.toFixed(2)}) — standing pat.`
+        : upperWickRatio >= 0.55
+          ? `Upper rejection wick trap (${Math.round(upperWickRatio * 100)}% wick) above ORB high ${orbHigh.toFixed(2)} — filtered out.`
+          : `RVOL ${rvol.toFixed(2)}x below threshold — quiet veto.`;
+    const proof = ProvenanceRecordSchema.parse({
+      proof_id: proofId,
+      created_at_utc: last.timestamp_utc,
+      symbol,
+      timeframe: req.timeframe,
+      pattern_id: req.pattern_id ?? "orb_15m",
+      input_bars: bars,
+      stage0_passed: false,
+      stage0_trace: `pattern=orb_15m symbol=${symbol} tf=${req.timeframe} rvol=${rvol.toFixed(2)}x -> ${reason}`,
+      tokens_spent: 0,
+      account_evaluation_traces: [],
+    });
+    offlineWatchman.proofs.set(proofId, proof);
+    return {
+      detected: false,
+      proof_id: proofId,
+      heartbeat_message: reason,
+      envelope: null,
+      input_bars: bars,
+    };
+  }
+
+  const atrSimple =
+    bars.reduce((acc, b) => acc + (b.high - b.low), 0) / Math.max(1, bars.length);
+  const rawStop = Math.max(orbLow, Math.min(orbMid, last.close - Math.max(atrSimple, 1.0)));
+  const stopPrice = roundTick(rawStop, spec.tickSize);
+  const stopPts = Math.round(Math.abs(last.close - stopPrice) * 10000) / 10000;
+  const stopTicks = Math.max(1, Math.round(stopPts / spec.tickSize));
+
+  const account = req.account_state ?? offlineWatchman.activeAccount;
+  const profile =
+    offlineWatchman.ruleProfiles.find((p) => p.profile_id === account.rule_profile_id) ??
+    offlineWatchman.ruleProfiles[0];
+
+  const remainingDaily =
+    Math.round((profile.max_daily_loss_usd + account.realized_daily_pnl_usd) * 100) / 100;
+  const rawFloor = account.high_water_mark_usd - (profile.max_trailing_drawdown_usd ?? 2000);
+  const floor =
+    profile.drawdown_lock_equity_usd != null
+      ? Math.min(rawFloor, profile.drawdown_lock_equity_usd)
+      : rawFloor;
+  const remainingDd = Math.round((account.current_balance_usd - floor) * 100) / 100;
+
+  let budget = Math.max(
+    0,
+    Math.min(
+      account.risk_per_trade_override_usd ?? profile.default_risk_per_trade_usd,
+      remainingDaily,
+      remainingDd
+    )
+  );
+  let appliedR = 2.0;
+  let routingDecision:
+    | "EXECUTE_MANUAL"
+    | "DOWNSIZED_FOR_STATE"
+    | "SKIP_BUFFER_PRESERVATION"
+    | "BLOCKED_CIRCUIT_BREAKER" = "EXECUTE_MANUAL";
+  let notes: string[] = [];
+
+  if (remainingDaily <= 0 || remainingDd <= 0) {
+    routingDecision = "BLOCKED_CIRCUIT_BREAKER";
+    notes.push("Daily or drawdown circuit breaker triggered.");
+  } else if (account.account_stage === "FUNDED_PAYOUT_READY") {
+    routingDecision = "SKIP_BUFFER_PRESERVATION";
+    notes.push("Variance shield: preserving payout-ready balance.");
+  } else if (account.account_stage === "EVAL_NEAR_TARGET") {
+    budget = Math.round(budget * 0.45 * 100) / 100;
+    appliedR = 1.33;
+    routingDecision = "DOWNSIZED_FOR_STATE";
+    notes.push("EVAL_NEAR_TARGET: downsized risk & 1.33R base-hit target for consistency rule.");
+  } else if (account.account_stage === "FUNDED_NEAR_FLOOR") {
+    budget = Math.round(budget * 0.35 * 100) / 100;
+    appliedR = 1.5;
+    routingDecision = "DOWNSIZED_FOR_STATE";
+    notes.push("FUNDED_NEAR_FLOOR: strict minimum sizing shield protecting account lifespan.");
+  }
+
+  let execSymbol: FuturesRootSymbol = symbol;
+  let execSpec = spec;
+  let downshiftedFrom: FuturesRootSymbol | null = null;
+  let qty = 0;
+  let unitRisk = stopPts * execSpec.pointValue;
+
+  if (routingDecision === "EXECUTE_MANUAL" || routingDecision === "DOWNSIZED_FOR_STATE") {
+    const cap = execSpec.microPair ? profile.max_mini_contracts : profile.max_micro_contracts;
+    qty = unitRisk > 0 ? Math.min(cap, Math.floor(budget / unitRisk)) : 0;
+    if (qty === 0 && execSpec.microPair && budget > 0) {
+      const microSym = execSpec.microPair;
+      const microSpec = CONTRACT_SPECS[microSym];
+      const microRisk = stopPts * microSpec.pointValue;
+      const microQty = Math.min(profile.max_micro_contracts, Math.floor(budget / microRisk));
+      if (microQty >= 1) {
+        execSymbol = microSym;
+        execSpec = microSpec;
+        downshiftedFrom = symbol;
+        unitRisk = microRisk;
+        qty = microQty;
+        notes.push(`Auto-downshifted ${symbol} -> ${microSym} to fit $${budget.toFixed(2)} budget.`);
+      }
+    }
+    if (qty < 1) {
+      routingDecision = "BLOCKED_CIRCUIT_BREAKER";
+      qty = 0;
+      notes.push(`Budget $${budget.toFixed(2)} below 1 ${execSymbol} stop risk.`);
+    }
+  }
+
+  const actionable =
+    routingDecision === "EXECUTE_MANUAL" || routingDecision === "DOWNSIZED_FOR_STATE";
+  const finalQty = actionable ? qty : 0;
+  const dollarRisk = actionable ? Math.round(finalQty * unitRisk * 100) / 100 : 0;
+  const reward = actionable ? Math.round(dollarRisk * appliedR * 100) / 100 : 0;
+  const takeProfit = roundTick(last.close + stopPts * appliedR, execSpec.tickSize);
+  const targetTicks = Math.max(1, Math.round(stopTicks * appliedR));
+  const ddPct =
+    remainingDd > 0 && actionable ? Math.round((dollarRisk / remainingDd) * 10000) / 100 : 0;
+  const rationale =
+    notes.join(" ") ||
+    `Full ${appliedR.toFixed(1)}R target capture (${ddPct.toFixed(1)}% of drawdown buffer).`;
+
+  const setupId = `stp-off-${Date.now().toString(36)}`;
+  const envelope = SetupEvaluationEnvelopeSchema.parse({
+    envelope_id: `env-off-${Date.now().toString(36)}`,
+    evaluated_at_utc: last.timestamp_utc,
+    setup: {
+      setup_id: setupId,
+      proof_id: proofId,
+      evaluated_at_utc: last.timestamp_utc,
+      symbol,
+      front_month_code: spec.frontMonth,
+      timeframe: req.timeframe,
+      pattern_id: req.pattern_id ?? "orb_15m",
+      direction: "long",
+      entry_zone_low: roundTick(last.close - 1, spec.tickSize),
+      entry_zone_high: roundTick(last.close + 1, spec.tickSize),
+      reference_entry_price: last.close,
+      structural_stop_price: stopPrice,
+      stop_distance_points: stopPts,
+      stop_ticks: stopTicks,
+      reference_r_multiples: [1.5, 2.0, 3.0],
+      setup_grade: rvol >= 1.5 ? "A" : "B+",
+      calibrated_probability: rvol >= 1.5 ? 0.74 : 0.68,
+      regime_tag: stopPts >= 19 ? "high_volatility" : "trend_expansion",
+      htf_context: {
+        orb_15m_high: orbHigh,
+        orb_15m_low: orbLow,
+        trend_15m: "long",
+        trend_1h: "long",
+        nearest_1h_resistance: Math.max(...bars.map((b) => b.high)),
+        nearest_1h_support: Math.min(...bars.map((b) => b.low)),
+      },
+      thesis_summary: `Confirmed 15m ORB long breakout at ${last.close.toFixed(2)} (RVOL ${rvol.toFixed(2)}x, stop ${stopTicks} ticks).`,
+      bear_risks: [
+        `Entry sits ${(last.close - vwap).toFixed(2)} pts above VWAP (${vwap.toFixed(2)}); favor a limit fill.`,
+        `Confirm follow-through holds above ORB high ${orbHigh.toFixed(2)}.`,
+      ],
+    },
+    routing_policy: {
+      mode: "single_active",
+      max_correlated_accounts_per_setup: 1,
+      enable_rotation_queue: false,
+    },
+    account_plans: [
+      {
+        plan_id: `pln-off-${Date.now().toString(36)}`,
+        setup_id: setupId,
+        account_id: account.account_id,
+        account_label: account.label,
+        account_stage: account.account_stage,
+        routing_decision: routingDecision,
+        suitability_score: actionable ? 0.88 : 0.15,
+        hitl_locked: true,
+        execution_symbol: execSymbol,
+        downshifted_from_symbol: downshiftedFrom,
+        recommended_contracts: finalQty,
+        entry_price: last.close,
+        stop_loss_price: stopPrice,
+        take_profit_price: takeProfit,
+        stop_ticks: stopTicks,
+        target_ticks: targetTicks,
+        applied_r_multiple: appliedR,
+        dollar_risk_usd: dollarRisk,
+        projected_reward_usd: reward,
+        pct_of_dd_floor_risked: ddPct,
+        post_stop_daily_buffer_usd: Math.round((remainingDaily - dollarRisk) * 100) / 100,
+        post_stop_dd_buffer_usd: Math.round((remainingDd - dollarRisk) * 100) / 100,
+        tailoring_rationale: rationale,
+        order_ticket_draft: null,
+      },
+    ],
+    portfolio_warnings: [],
+  });
+
+  const proof = ProvenanceRecordSchema.parse({
+    proof_id: proofId,
+    created_at_utc: last.timestamp_utc,
+    symbol,
+    timeframe: req.timeframe,
+    pattern_id: req.pattern_id ?? "orb_15m",
+    input_bars: bars,
+    stage0_passed: true,
+    stage0_trace: `pattern=orb_15m symbol=${symbol} tf=${req.timeframe} orb=[${orbLow.toFixed(2)}, ${orbHigh.toFixed(2)}] vwap=${vwap.toFixed(2)} rvol=${rvol.toFixed(2)}x`,
+    tokens_spent: 0,
+    account_evaluation_traces: [
+      `${account.label} [${account.account_stage}] -> ${routingDecision}: ${finalQty}x ${execSymbol} (risk=$${dollarRisk.toFixed(2)}) — ${rationale}`,
+    ],
+  });
+  offlineWatchman.proofs.set(proofId, proof);
+
+  return {
+    detected: true,
+    proof_id: proofId,
+    heartbeat_message: envelope.setup.thesis_summary,
+    envelope,
+    input_bars: bars,
+  };
+}
+
+function parseOfflineRuleProfileYaml(yamlContent: string): RuleProfile {
+  const forbidden = ["api_key", "secret", "password", "token", "account_number", "bearer"];
+  const mapped: Record<string, string | number | null> = {};
+  const lines = yamlContent.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const colon = line.indexOf(":");
+    if (colon === -1) {
+      throw new Error(`Invalid YAML line: "${line}"`);
+    }
+    const key = line.slice(0, colon).trim();
+    const rawVal = line
+      .slice(colon + 1)
+      .trim()
+      .replace(/^["']|["']$/g, "");
+    if (forbidden.some((f) => key.toLowerCase().includes(f))) {
+      throw new Error(`Forbidden credential or account field '${key}' in RuleProfile YAML.`);
+    }
+    if (rawVal === "null" || rawVal === "") {
+      mapped[key] = null;
+    } else if (/^-?\d+(\.\d+)?$/.test(rawVal)) {
+      mapped[key] = Number(rawVal);
+    } else {
+      mapped[key] = rawVal;
+    }
+  }
+  return RuleProfileSchema.parse(mapped);
+}
+
+export async function fetchWatchmanState(): Promise<ApiResult<WatchmanStateResponse>> {
+  return fetchJsonOrOffline(
+    "/api/watchman/state",
+    { method: "GET", headers: { Accept: "application/json" } },
+    (payload) => {
+      const parsed = WatchmanStateResponseSchema.parse(payload);
+      offlineWatchman.ruleProfiles = structuredClone(parsed.rule_profiles);
+      offlineWatchman.activeAccount = structuredClone(parsed.active_account);
+      return parsed;
+    },
+    () => ({
+      rule_profiles: structuredClone(offlineWatchman.ruleProfiles),
+      active_account: structuredClone(offlineWatchman.activeAccount),
+      available_fixtures: Object.keys(FIXTURE_MAP),
+    })
+  );
+}
+
+export async function updateActiveAccount(
+  account: AccountState
+): Promise<ApiResult<AccountState>> {
+  const validated = AccountStateSchema.parse(account);
+  return fetchJsonOrOffline(
+    "/api/watchman/account",
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(validated),
+    },
+    (payload) => {
+      const parsed = AccountStateSchema.parse(payload);
+      offlineWatchman.activeAccount = structuredClone(parsed);
+      return parsed;
+    },
+    () => {
+      offlineWatchman.activeAccount = structuredClone(validated);
+      return structuredClone(validated);
+    }
+  );
+}
+
+export async function importRuleProfileYaml(
+  yamlContent: string
+): Promise<ApiResult<RuleProfile>> {
+  try {
+    const response = await fetch("/api/watchman/rule-profiles/import-yaml", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ yaml_content: yamlContent }),
+    });
+    if (response.ok) {
+      const parsed = RuleProfileSchema.parse((await response.json()) as unknown);
+      const idx = offlineWatchman.ruleProfiles.findIndex(
+        (p) => p.profile_id === parsed.profile_id
+      );
+      if (idx >= 0) offlineWatchman.ruleProfiles[idx] = parsed;
+      else offlineWatchman.ruleProfiles.push(parsed);
+      return { data: parsed, source: "live" };
+    }
+    if (response.status >= 400 && response.status < 500) {
+      const body = (await response.json().catch(() => ({}))) as { detail?: string };
+      throw new Error(body.detail ?? `RuleProfile rejected (${response.status}).`);
+    }
+  } catch (err) {
+    if (err instanceof Error && !err.message.toLowerCase().includes("fetch")) {
+      throw err;
+    }
+  }
+  const localProfile = parseOfflineRuleProfileYaml(yamlContent);
+  const idx = offlineWatchman.ruleProfiles.findIndex(
+    (p) => p.profile_id === localProfile.profile_id
+  );
+  if (idx >= 0) offlineWatchman.ruleProfiles[idx] = localProfile;
+  else offlineWatchman.ruleProfiles.push(localProfile);
+  return { data: structuredClone(localProfile), source: "offline" };
+}
+
+export async function evaluateBarClose(
+  req: EvaluateBarCloseRequest
+): Promise<ApiResult<EvaluateCloseResponse>> {
+  return fetchJsonOrOffline(
+    "/api/evaluate-close",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(req),
+    },
+    (payload) => EvaluateCloseResponseSchema.parse(payload),
+    () => runOfflineEvaluateClose(req)
+  );
+}
+
+export async function fetchProofRecord(
+  proofId: string
+): Promise<ApiResult<ProvenanceRecord>> {
+  return fetchJsonOrOffline(
+    `/api/proof/${encodeURIComponent(proofId)}`,
+    { method: "GET", headers: { Accept: "application/json" } },
+    (payload) => ProvenanceRecordSchema.parse(payload),
+    () => {
+      const found = offlineWatchman.proofs.get(proofId);
+      if (!found) {
+        throw new Error(`Proof record '${proofId}' not found offline.`);
+      }
+      return structuredClone(found);
+    }
+  );
+}
+
 
