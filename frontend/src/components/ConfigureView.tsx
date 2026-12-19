@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   AccountStage,
   AccountState,
+  ClassicPatternId,
   FuturesRootSymbol,
   RuleProfile,
   SetupGrade,
@@ -11,6 +12,7 @@ import {
 interface ConfigureViewProps {
   symbol: FuturesRootSymbol;
   timeframe: SetupTimeframe;
+  patternId: ClassicPatternId;
   minGrade: SetupGrade;
   htfEnabled: boolean;
   pushEnabled: boolean;
@@ -21,6 +23,7 @@ interface ConfigureViewProps {
   yamlStatus: { message: string; isError: boolean } | null;
   onChangeSymbol: (symbol: FuturesRootSymbol) => void;
   onChangeTimeframe: (timeframe: SetupTimeframe) => void;
+  onChangePattern: (patternId: ClassicPatternId) => void;
   onChangeMinGrade: (grade: SetupGrade) => void;
   onToggleHtf: () => void;
   onTogglePush: () => void;
@@ -60,6 +63,7 @@ function serializeRuleProfileYaml(profile: RuleProfile): string {
 export function ConfigureView({
   symbol,
   timeframe,
+  patternId,
   minGrade,
   htfEnabled,
   pushEnabled,
@@ -70,6 +74,7 @@ export function ConfigureView({
   yamlStatus,
   onChangeSymbol,
   onChangeTimeframe,
+  onChangePattern,
   onChangeMinGrade,
   onToggleHtf,
   onTogglePush,
@@ -147,6 +152,22 @@ export function ConfigureView({
               <option value="1m">1m candle close</option>
               <option value="5m">5m candle close</option>
               <option value="15m">15m candle close</option>
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="cfg-pattern" className="mb-1 block font-medium text-slate-400">
+              Active Pattern Setup
+            </label>
+            <select
+              id="cfg-pattern"
+              value={patternId}
+              onChange={(ev) => onChangePattern(ev.target.value as ClassicPatternId)}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
+            >
+              <option value="orb_15m">15m ORB Breakout</option>
+              <option value="vwap_reclaim">VWAP Reclaim</option>
+              <option value="bull_flag">Bull Flag Continuation</option>
             </select>
           </div>
 

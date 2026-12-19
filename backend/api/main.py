@@ -14,6 +14,7 @@ from sqlalchemy import select
 
 from backend.adapters.mock_broker import MockBrokerAdapter
 from backend.adapters.tradingview_webhook import TradingViewWebhookAdapter
+from backend.ai.bear_critique import BearCritiqueEngine
 from backend.ai.gateway import LiteLLMGateway
 from backend.api.routes import AppContainer
 from backend.api.routes.analysis import router as analysis_router
@@ -45,6 +46,7 @@ from backend.db.models import (
     RuleProfileRow,
 )
 from backend.db.session import create_session_factory
+from backend.extensions.notifications import NotificationDispatcher
 from backend.extensions.registry import ExtensionRegistry
 from backend.mcp.manager import MCPClientManager
 from backend.mcp.server import FastPathMCPServer
@@ -145,8 +147,9 @@ def create_app(
     broker = MockBrokerAdapter()
     charting = TradingViewWebhookAdapter()
     risk_engine = RiskEngine()
-    setup_engine = SetupEngine()
+    setup_engine = SetupEngine(bear_critique_engine=BearCritiqueEngine(gateway=gateway))
     account_evaluator = AccountEvaluator()
+    notification_dispatcher = NotificationDispatcher()
     mcp_manager = MCPClientManager(config_path=mcp_config_path)
     strategies, risk_profiles = _load_presets(resolved_presets_dir)
     rule_profiles = _load_rule_profiles(resolved_rule_profiles_dir)
@@ -230,6 +233,7 @@ def create_app(
         account_evaluator=account_evaluator,
         rule_profiles=rule_profiles,
         active_account_id=active_account_id,
+        notification_dispatcher=notification_dispatcher,
     )
 
     application = FastAPI(

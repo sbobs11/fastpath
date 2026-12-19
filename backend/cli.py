@@ -13,7 +13,9 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
+from backend.core.analytics import compute_analytics_summary
 from backend.core.schemas import (
+    AnalyticsSummary,
     BatchEvaluationRequest,
     BatchEvaluationResponse,
     BatchSetupItem,
@@ -21,9 +23,10 @@ from backend.core.schemas import (
     MarketContextPayload,
     ProvenanceRecord,
     TradeDirection,
+    TradeOutcome,
     TradeRecommendationCard,
 )
-from backend.db.models import ProvenanceRow
+from backend.db.models import ProvenanceRow, TradeOutcomeRow
 from backend.extensions.base import ExtensionError
 from backend.mcp.server import (
     SetupLookupError,
@@ -301,6 +304,23 @@ def _build_parser() -> argparse.ArgumentParser:
     proof_parser.add_argument("--json", action="store_true", help="Emit JSON output.")
     proof_parser.add_argument("--db-url", dest="sub_db_url", default=None)
 
+    # analytics
+    analytics_parser = subparsers.add_parser(
+        "analytics",
+        help="Summarize strategy win rate, slippage, Stage 1 vetoes, and Brier calibration.",
+    )
+    analytics_parser.add_argument("--json", action="store_true", help="Emit JSON output.")
+    analytics_parser.add_argument("--db-url", dest="sub_db_url", default=None)
+
+    # dev scaffold-pattern
+    dev_parser = subparsers.add_parser("dev", help="Developer scaffolding utilities.")
+    dev_sub = dev_parser.add_subparsers(dest="dev_command", required=True)
+    scaffold_parser = dev_sub.add_parser(
+        "scaffold-pattern",
+        help="Print a deterministic Stage 0 pattern detector + pytest template.",
+    )
+    scaffold_parser.add_argument("pattern_id", help="Snake_case pattern identifier.")
+
     # mcp-serve
     mcp_parser = subparsers.add_parser(
         "mcp-serve",
@@ -326,6 +346,26 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(json.dumps(selected, indent=2))
             return 0
         print(json.dumps(catalog, indent=2))
+        return 0
+
+    if args.command == "dev" and args.dev_command == "scaffold-pattern":
+        pat = args.pattern_id.strip().lower().replace("-", "_")
+        template = (
+            f'"""Deterministic Stage 0 detector scaffold for pattern \'{pat}\'."""\n\n'
+            "from collections.abc import Sequence\n\n"
+            "from backend.core.patterns import ORBDetectionResult\n"
+            "from backend.core.schemas import FuturesRootSymbol, OHLCVBar, SetupTimeframe\n\n\n"
+            f"def detect_{pat}(\n"
+            "    bars: Sequence[OHLCVBar],\n"
+            "    *,\n"
+            "    symbol: FuturesRootSymbol,\n"
+            '    timeframe: SetupTimeframe = "5m",\n'
+            "    min_rvol: float = 1.2,\n"
+            ") -> ORBDetectionResult:\n"
+            f'    """Implement Stage 0 rules for {pat} (0 tokens, account-agnostic)."""\n'
+            f'    raise NotImplementedError("Implement detect_{pat}")\n'
+        )
+        print(template)
         return 0
 
     db_url = _resolve_db_url(
@@ -468,6 +508,27 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"{record.proof_id} | {record.symbol} {record.timeframe} | "
                 f"pattern={record.pattern_id} | stage0_passed={record.stage0_passed} | "
                 f"bars={len(record.input_bars)} | tokens={record.tokens_spent}"
+            )
+        return 0
+
+    if args.command == "analytics":
+        from sqlalchemy import select as sa_select
+
+        with container.session_factory() as session:
+            proof_rows = session.scalars(sa_select(ProvenanceRow)).all()
+            outcome_rows = session.scalars(sa_select(TradeOutcomeRow)).all()
+        proofs = [ProvenanceRecord.model_validate_json(r.payload_json) for r in proof_rows]
+        outcomes = [TradeOutcome.model_validate_json(r.payload_json) for r in outcome_rows]
+        summary: AnalyticsSummary = compute_analytics_summary(proofs, outcomes)
+        if args.json:
+            print(summary.model_dump_json(indent=2))
+        else:
+            brier_str = f"{summary.brier_score:.4f}" if summary.brier_score is not None else "n/a"
+            print(
+                f"evals={summary.total_evaluations} stage0={summary.stage0_pass_count} "
+                f"vetoes={summary.stage1_veto_count} taken={summary.taken_trades} "
+                f"win_rate={summary.win_rate:.1%} avg_r={summary.avg_realized_r:.2f} "
+                f"pnl=${summary.net_realized_pnl_usd:.2f} brier={brier_str}"
             )
         return 0
 

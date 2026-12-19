@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from backend.core.schemas import (
     DEFAULT_FUTURES_CONTRACTS,
+    ClassicPatternId,
     FuturesRootSymbol,
     MarketRegimeTag,
     MultiTimeframeContext,
@@ -449,3 +450,359 @@ def detect_orb_15m(
         htf_context=htf_context,
         bear_risks=bear_risks,
     )
+
+
+def _stand_aside_result(
+    *,
+    orb_high: float,
+    orb_low: float,
+    vwap: float,
+    rvol: float,
+    atr: float,
+    close_price: float,
+    reason: str,
+    htf_context: MultiTimeframeContext,
+    risk_note: str,
+) -> ORBDetectionResult:
+    return ORBDetectionResult(
+        detected=False,
+        direction="flat_stand_aside",
+        orb_high=orb_high,
+        orb_low=orb_low,
+        vwap=vwap,
+        rvol=rvol,
+        atr=atr,
+        reference_entry_price=close_price,
+        entry_zone_low=close_price,
+        entry_zone_high=close_price,
+        structural_stop_price=close_price,
+        stop_distance_points=0.0,
+        stop_ticks=0,
+        regime_tag="range_chop",
+        setup_grade="PASS",
+        calibrated_probability=0.33,
+        reason=reason,
+        htf_context=htf_context,
+        bear_risks=[risk_note],
+    )
+
+
+def detect_vwap_reclaim(
+    bars: Sequence[OHLCVBar],
+    *,
+    symbol: FuturesRootSymbol,
+    timeframe: SetupTimeframe = "5m",
+    min_rvol: float = 1.2,
+) -> ORBDetectionResult:
+    """Detect a VWAP reclaim (long) or rejection breakdown (short) on closed intraday bars."""
+    spec = DEFAULT_FUTURES_CONTRACTS[symbol]
+    htf_context = compute_htf_context(bars, timeframe)
+    orb_high = htf_context.orb_15m_high or (bars[-1].close if bars else 1.0)
+    orb_low = htf_context.orb_15m_low or (bars[-1].close if bars else 1.0)
+    vwap = compute_session_vwap(bars)
+    atr = compute_atr(bars)
+    rvol = compute_rvol(bars)
+
+    if len(bars) < 5:
+        last_close = bars[-1].close if bars else 1.0
+        return _stand_aside_result(
+            orb_high=orb_high,
+            orb_low=orb_low,
+            vwap=vwap,
+            rvol=rvol,
+            atr=atr,
+            close_price=last_close,
+            reason=f"Insufficient bars for VWAP reclaim ({len(bars)}/5 required).",
+            htf_context=htf_context,
+            risk_note="Waiting for intraday VWAP structure to establish.",
+        )
+
+    last = bars[-1]
+    prior_pullback = bars[-4:-1]
+    bar_range = max(last.high - last.low, spec.tick_size)
+    upper_wick_ratio = (last.high - max(last.open, last.close)) / bar_range
+    lower_wick_ratio = (min(last.open, last.close) - last.low) / bar_range
+
+    dipped_near_or_below = any(
+        b.low <= vwap + 1.5 and b.close <= vwap + 0.5 for b in prior_pullback
+    )
+    bounced_near_or_above = any(
+        b.high >= vwap - 1.5 and b.close >= vwap - 0.5 for b in prior_pullback
+    )
+
+    if last.close > vwap and dipped_near_or_below:
+        if upper_wick_ratio >= 0.55:
+            return _stand_aside_result(
+                orb_high=orb_high,
+                orb_low=orb_low,
+                vwap=vwap,
+                rvol=rvol,
+                atr=atr,
+                close_price=last.close,
+                reason=f"VWAP reclaim rejected by {upper_wick_ratio:.0%} upper wick.",
+                htf_context=htf_context,
+                risk_note="Long upper rejection wick suggests failed reclaim.",
+            )
+        if rvol < min_rvol:
+            return _stand_aside_result(
+                orb_high=orb_high,
+                orb_low=orb_low,
+                vwap=vwap,
+                rvol=rvol,
+                atr=atr,
+                close_price=last.close,
+                reason=f"VWAP reclaim RVOL {rvol:.2f}x below minimum {min_rvol:.2f}x.",
+                htf_context=htf_context,
+                risk_note="Low volume reclaim carries elevated chop risk.",
+            )
+        direction: TradeDirection = "long"
+        pullback_low = min(b.low for b in prior_pullback)
+        raw_stop = pullback_low - 4.0 * spec.tick_size
+        structural_stop = round_to_tick(
+            min(raw_stop, last.close - 4.0 * spec.tick_size), spec.tick_size
+        )
+    elif last.close < vwap and bounced_near_or_above:
+        if lower_wick_ratio >= 0.55:
+            return _stand_aside_result(
+                orb_high=orb_high,
+                orb_low=orb_low,
+                vwap=vwap,
+                rvol=rvol,
+                atr=atr,
+                close_price=last.close,
+                reason=f"VWAP breakdown rejected by {lower_wick_ratio:.0%} lower wick.",
+                htf_context=htf_context,
+                risk_note="Long lower rejection wick suggests buyers defending VWAP.",
+            )
+        if rvol < min_rvol:
+            return _stand_aside_result(
+                orb_high=orb_high,
+                orb_low=orb_low,
+                vwap=vwap,
+                rvol=rvol,
+                atr=atr,
+                close_price=last.close,
+                reason=f"VWAP breakdown RVOL {rvol:.2f}x below minimum {min_rvol:.2f}x.",
+                htf_context=htf_context,
+                risk_note="Low volume breakdown carries snapback risk.",
+            )
+        direction = "short"
+        bounce_high = max(b.high for b in prior_pullback)
+        raw_stop = bounce_high + 4.0 * spec.tick_size
+        structural_stop = round_to_tick(
+            max(raw_stop, last.close + 4.0 * spec.tick_size), spec.tick_size
+        )
+    else:
+        return _stand_aside_result(
+            orb_high=orb_high,
+            orb_low=orb_low,
+            vwap=vwap,
+            rvol=rvol,
+            atr=atr,
+            close_price=last.close,
+            reason=f"No clean VWAP reclaim/reject around VWAP {vwap:.2f} — standing pat.",
+            htf_context=htf_context,
+            risk_note="Price has not reclaimed VWAP from a prior pullback.",
+        )
+
+    reference_entry = round_to_tick(last.close, spec.tick_size)
+    stop_distance_points = round(abs(reference_entry - structural_stop), 4)
+    stop_ticks = max(1, round(stop_distance_points / spec.tick_size))
+    entry_zone_low = round_to_tick(reference_entry - 4.0 * spec.tick_size, spec.tick_size)
+    entry_zone_high = round_to_tick(reference_entry + 4.0 * spec.tick_size, spec.tick_size)
+
+    if stop_distance_points >= 19.0 or atr >= 12.0:
+        regime_tag: MarketRegimeTag = "high_volatility"
+        setup_grade: SetupGrade = "A" if rvol >= 1.6 else "B+"
+        calibrated_probability = 0.66
+    elif rvol >= 1.45:
+        regime_tag = "trend_expansion"
+        setup_grade = "A"
+        calibrated_probability = 0.73
+    else:
+        regime_tag = "trend_expansion"
+        setup_grade = "B+"
+        calibrated_probability = 0.67
+
+    return ORBDetectionResult(
+        detected=True,
+        direction=direction,
+        orb_high=orb_high,
+        orb_low=orb_low,
+        vwap=vwap,
+        rvol=rvol,
+        atr=atr,
+        reference_entry_price=reference_entry,
+        entry_zone_low=entry_zone_low,
+        entry_zone_high=entry_zone_high,
+        structural_stop_price=structural_stop,
+        stop_distance_points=stop_distance_points,
+        stop_ticks=stop_ticks,
+        regime_tag=regime_tag,
+        setup_grade=setup_grade,
+        calibrated_probability=calibrated_probability,
+        reason=(
+            f"Confirmed VWAP reclaim ({direction}) at {reference_entry:.2f} "
+            f"(VWAP {vwap:.2f}, RVOL {rvol:.2f}x, stop {stop_ticks} ticks)."
+        ),
+        htf_context=htf_context,
+        bear_risks=[
+            f"Monitor VWAP ({vwap:.2f}) retest; loss of pullback extreme invalidates thesis.",
+            "Confirm follow-through closes cleanly away from VWAP magnet.",
+        ],
+    )
+
+
+def detect_bull_flag(
+    bars: Sequence[OHLCVBar],
+    *,
+    symbol: FuturesRootSymbol,
+    timeframe: SetupTimeframe = "5m",
+    min_rvol: float = 1.2,
+) -> ORBDetectionResult:
+    """Detect an above-VWAP bull flag continuation breakout on closed intraday bars."""
+    spec = DEFAULT_FUTURES_CONTRACTS[symbol]
+    htf_context = compute_htf_context(bars, timeframe)
+    orb_high = htf_context.orb_15m_high or (bars[-1].close if bars else 1.0)
+    orb_low = htf_context.orb_15m_low or (bars[-1].close if bars else 1.0)
+    vwap = compute_session_vwap(bars)
+    atr = compute_atr(bars)
+    rvol = compute_rvol(bars)
+
+    if len(bars) < 6:
+        last_close = bars[-1].close if bars else 1.0
+        return _stand_aside_result(
+            orb_high=orb_high,
+            orb_low=orb_low,
+            vwap=vwap,
+            rvol=rvol,
+            atr=atr,
+            close_price=last_close,
+            reason=f"Insufficient bars for bull flag ({len(bars)}/6 required).",
+            htf_context=htf_context,
+            risk_note="Waiting for impulse leg and flag consolidation to form.",
+        )
+
+    last = bars[-1]
+    flag_bars = bars[-4:-1]
+    impulse_bars = bars[:-4]
+    impulse_gain = max(b.high for b in impulse_bars) - impulse_bars[0].open
+    flag_high = round_to_tick(max(b.high for b in flag_bars), spec.tick_size)
+    flag_low = round_to_tick(min(b.low for b in flag_bars), spec.tick_size)
+    bar_range = max(last.high - last.low, spec.tick_size)
+    upper_wick_ratio = (last.high - max(last.open, last.close)) / bar_range
+
+    holds_above_vwap = all(b.low >= vwap - 1.0 for b in flag_bars)
+    tight_flag = (flag_high - flag_low) <= max(impulse_gain * 0.65, 6.0)
+    broke_flag = last.close > flag_high and last.close > vwap
+
+    if impulse_gain < 8.0 or not holds_above_vwap or not tight_flag or not broke_flag:
+        return _stand_aside_result(
+            orb_high=orb_high,
+            orb_low=orb_low,
+            vwap=vwap,
+            rvol=rvol,
+            atr=atr,
+            close_price=last.close,
+            reason=(
+                f"No confirmed bull flag breakout above {flag_high:.2f} "
+                f"(impulse {impulse_gain:.1f} pts) — standing pat."
+            ),
+            htf_context=htf_context,
+            risk_note="Impulse leg or tight above-VWAP flag criteria not met.",
+        )
+
+    if upper_wick_ratio >= 0.55:
+        return _stand_aside_result(
+            orb_high=orb_high,
+            orb_low=orb_low,
+            vwap=vwap,
+            rvol=rvol,
+            atr=atr,
+            close_price=last.close,
+            reason=f"Bull flag breakout rejected by {upper_wick_ratio:.0%} upper wick.",
+            htf_context=htf_context,
+            risk_note="Rejection wick above flag high indicates supply absorption.",
+        )
+
+    if rvol < min_rvol:
+        return _stand_aside_result(
+            orb_high=orb_high,
+            orb_low=orb_low,
+            vwap=vwap,
+            rvol=rvol,
+            atr=atr,
+            close_price=last.close,
+            reason=f"Bull flag RVOL {rvol:.2f}x below minimum {min_rvol:.2f}x.",
+            htf_context=htf_context,
+            risk_note="Breakout lacks expanding continuation volume.",
+        )
+
+    reference_entry = round_to_tick(last.close, spec.tick_size)
+    raw_stop = flag_low - 2.0 * spec.tick_size
+    structural_stop = round_to_tick(
+        min(raw_stop, reference_entry - 4.0 * spec.tick_size), spec.tick_size
+    )
+    stop_distance_points = round(abs(reference_entry - structural_stop), 4)
+    stop_ticks = max(1, round(stop_distance_points / spec.tick_size))
+    entry_zone_low = round_to_tick(reference_entry - 4.0 * spec.tick_size, spec.tick_size)
+    entry_zone_high = round_to_tick(reference_entry + 4.0 * spec.tick_size, spec.tick_size)
+
+    if stop_distance_points >= 19.0 or atr >= 12.0:
+        regime_tag: MarketRegimeTag = "high_volatility"
+        setup_grade: SetupGrade = "A" if rvol >= 1.6 else "B+"
+        calibrated_probability = 0.67
+    elif rvol >= 1.45:
+        regime_tag = "trend_expansion"
+        setup_grade = "A"
+        calibrated_probability = 0.75
+    else:
+        regime_tag = "trend_expansion"
+        setup_grade = "B+"
+        calibrated_probability = 0.69
+
+    return ORBDetectionResult(
+        detected=True,
+        direction="long",
+        orb_high=orb_high,
+        orb_low=orb_low,
+        vwap=vwap,
+        rvol=rvol,
+        atr=atr,
+        reference_entry_price=reference_entry,
+        entry_zone_low=entry_zone_low,
+        entry_zone_high=entry_zone_high,
+        structural_stop_price=structural_stop,
+        stop_distance_points=stop_distance_points,
+        stop_ticks=stop_ticks,
+        regime_tag=regime_tag,
+        setup_grade=setup_grade,
+        calibrated_probability=calibrated_probability,
+        reason=(
+            f"Confirmed bull flag breakout above {flag_high:.2f} at {reference_entry:.2f} "
+            f"(RVOL {rvol:.2f}x, stop {stop_ticks} ticks)."
+        ),
+        htf_context=htf_context,
+        bear_risks=[
+            f"Failure back inside flag ({flag_low:.2f} - {flag_high:.2f}) invalidates breakout.",
+            "Watch for extension above session VWAP before chasing market fills.",
+        ],
+    )
+
+
+def detect_pattern(
+    bars: Sequence[OHLCVBar],
+    *,
+    symbol: FuturesRootSymbol,
+    timeframe: SetupTimeframe = "5m",
+    pattern_id: ClassicPatternId = "orb_15m",
+    min_rvol: float = 1.3,
+) -> ORBDetectionResult:
+    """Dispatch deterministic Stage 0 setup detection across supported classic patterns."""
+    if pattern_id == "orb_15m":
+        return detect_orb_15m(bars, symbol=symbol, timeframe=timeframe, min_rvol=min_rvol)
+    if pattern_id == "vwap_reclaim":
+        return detect_vwap_reclaim(bars, symbol=symbol, timeframe=timeframe, min_rvol=min_rvol)
+    if pattern_id == "bull_flag":
+        return detect_bull_flag(bars, symbol=symbol, timeframe=timeframe, min_rvol=min_rvol)
+    raise ValueError(f"Unsupported pattern_id '{pattern_id}'.")

@@ -65,6 +65,31 @@ export function ProofModal({ isOpen, record, error, onClose }: ProofModalProps) 
               </pre>
             </div>
 
+            {record.stage1_decision ? (
+              <div className="space-y-1.5" data-testid="proof-stage1-section">
+                <div className="text-xs font-medium text-slate-400">
+                  Stage 1 DecisionEngine ({record.stage1_decision.provider_used} ·{" "}
+                  {record.stage1_decision.latency_ms.toFixed(1)} ms ·{" "}
+                  {record.stage1_decision.input_tokens} in-tok)
+                </div>
+                <pre className="overflow-x-auto whitespace-pre-wrap rounded-lg border border-slate-800 bg-slate-950 p-3.5 font-mono text-xs text-sky-300">
+                  {record.stage1_decision.answers
+                    .map((ans) =>
+                      ans.probability_true != null
+                        ? `${ans.question_id}: p=${ans.probability_true.toFixed(3)}`
+                        : `${ans.question_id}: ${ans.selected_option ?? "n/a"} (${ans.confidence.toFixed(2)})`
+                    )
+                    .join("\n")}
+                </pre>
+              </div>
+            ) : null}
+
+            {record.stage2_prompt_sha256 ? (
+              <div className="font-mono text-xs text-slate-400">
+                stage2_prompt_sha256: {record.stage2_prompt_sha256.slice(0, 16)}…
+              </div>
+            ) : null}
+
             {record.account_evaluation_traces.length > 0 ? (
               <div className="space-y-1.5">
                 <div className="text-xs font-medium text-slate-400">

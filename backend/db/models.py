@@ -119,3 +119,19 @@ class ProvenanceRow(Base):
     pattern_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
     tokens_spent: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     payload_json: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class TradeOutcomeRow(Base):
+    """Persisted TradeOutcome row linked to setup, plan, and provenance proof."""
+
+    __tablename__ = "trade_outcomes"
+
+    outcome_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    recorded_at_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    account_id: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
+    setup_id: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
+    plan_id: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
+    proof_id: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
+    pattern_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False)

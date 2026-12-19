@@ -85,6 +85,36 @@ def build_fixtures() -> dict[str, dict[str, Any]]:
         (44.0, 49.0, 40.0, 47.0, 5000.0),
     )
 
+    mnq_vwap_reclaim_offsets: tuple[tuple[float, float, float, float, float], ...] = (
+        (14.0, 20.0, 10.0, 17.0, 3400.0),
+        (17.0, 22.0, 12.0, 15.0, 3200.0),
+        (15.0, 19.0, 11.0, 16.0, 3100.0),
+        (16.0, 20.0, 12.0, 14.0, 3000.0),
+        (14.0, 17.0, 9.0, 11.0, 2900.0),
+        (11.0, 13.0, 6.0, 8.0, 3100.0),
+        (8.0, 11.0, 5.0, 9.0, 2800.0),
+        (9.0, 21.0, 8.0, 20.0, 6200.0),
+        (20.0, 25.0, 18.0, 24.0, 5400.0),
+        (24.0, 29.0, 21.0, 28.0, 5000.0),
+        (28.0, 33.0, 25.0, 31.0, 4800.0),
+        (31.0, 36.0, 28.0, 34.0, 4600.0),
+    )
+
+    mnq_bull_flag_offsets: tuple[tuple[float, float, float, float, float], ...] = (
+        (0.0, 10.0, -2.0, 9.0, 4100.0),
+        (9.0, 18.0, 8.0, 17.0, 4500.0),
+        (17.0, 26.0, 16.0, 25.0, 4800.0),
+        (25.0, 32.0, 23.0, 30.0, 4200.0),
+        (30.0, 31.0, 24.0, 26.0, 2400.0),
+        (26.0, 29.0, 22.0, 24.0, 2200.0),
+        (24.0, 28.0, 23.0, 27.0, 2300.0),
+        (27.0, 37.0, 26.0, 36.0, 6500.0),
+        (36.0, 42.0, 34.0, 41.0, 5600.0),
+        (41.0, 46.0, 38.0, 44.0, 5200.0),
+        (44.0, 50.0, 41.0, 48.0, 5000.0),
+        (48.0, 53.0, 45.0, 51.0, 4900.0),
+    )
+
     specs: list[tuple[str, FuturesRootSymbol, str, float, float, float, Sequence[tuple[float, float, float, float, float]]]] = [
         (
             "mnq_5m_orb_clean.json",
@@ -112,6 +142,24 @@ def build_fixtures() -> dict[str, dict[str, Any]]:
             21456.0,
             21432.0,
             nq_wide_offsets,
+        ),
+        (
+            "mnq_5m_vwap_reclaim.json",
+            "MNQ",
+            "12 closed 5m RTH MNQ bars dipping below VWAP before decisive high-RVOL reclaim on bar 8.",
+            21430.0,
+            21452.0,
+            21440.0,
+            mnq_vwap_reclaim_offsets,
+        ),
+        (
+            "mnq_5m_bull_flag.json",
+            "MNQ",
+            "12 closed 5m RTH MNQ bars with impulse leg, tight above-VWAP flag pullback, and bar 8 breakout.",
+            21430.0,
+            21456.0,
+            21428.0,
+            mnq_bull_flag_offsets,
         ),
     ]
 

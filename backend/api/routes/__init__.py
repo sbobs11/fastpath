@@ -15,6 +15,7 @@ from backend.core.account_evaluator import AccountEvaluator
 from backend.core.risk_engine import RiskEngine
 from backend.core.schemas import AccountRiskProfile, RuleProfile, StrategyDefinition
 from backend.core.setup_engine import SetupEngine
+from backend.extensions.notifications import NotificationDispatcher
 from backend.extensions.registry import ExtensionRegistry
 from backend.mcp.manager import MCPClientManager
 from backend.mcp.server import FastPathMCPServer
@@ -39,6 +40,7 @@ class AppContainer:
     account_evaluator: AccountEvaluator
     rule_profiles: dict[str, RuleProfile]
     active_account_id: str
+    notification_dispatcher: NotificationDispatcher
 
 
 def get_container(request: Request) -> AppContainer:

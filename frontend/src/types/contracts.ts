@@ -571,6 +571,31 @@ export type DecisionPrimitiveKind = z.infer<typeof DecisionPrimitiveKindSchema>;
 export const CatalystImpactSchema = z.enum(["high", "medium"]);
 export type CatalystImpact = z.infer<typeof CatalystImpactSchema>;
 
+export const TradeOutcomeStatusSchema = z.enum([
+  "TAKEN_WIN",
+  "TAKEN_LOSS",
+  "TAKEN_BREAKEVEN",
+  "SKIPPED",
+  "MISSED",
+  "BLOCKED",
+]);
+export type TradeOutcomeStatus = z.infer<typeof TradeOutcomeStatusSchema>;
+
+export const AlertChannelKindSchema = z.enum([
+  "browser_push",
+  "slack_webhook",
+  "discord_webhook",
+]);
+export type AlertChannelKind = z.infer<typeof AlertChannelKindSchema>;
+
+export const DecisionDriverNameSchema = z.enum([
+  "offline_deterministic",
+  "jev_openrouter",
+  "neohorse_local",
+  "flash_fallback",
+]);
+export type DecisionDriverName = z.infer<typeof DecisionDriverNameSchema>;
+
 export const FuturesContractSpecSchema = z
   .object({
     symbol: FuturesRootSymbolSchema,
@@ -910,3 +935,69 @@ export const ProvenanceRecordSchema = z
   })
   .strict();
 export type ProvenanceRecord = z.infer<typeof ProvenanceRecordSchema>;
+
+export const TradeOutcomeSchema = z
+  .object({
+    outcome_id: z.string().min(1),
+    recorded_at_utc: z.string().min(1),
+    account_id: z.string().min(1),
+    setup_id: z.string().min(1),
+    plan_id: z.string().min(1),
+    proof_id: z.string().min(1),
+    symbol: FuturesRootSymbolSchema,
+    execution_symbol: FuturesRootSymbolSchema,
+    pattern_id: ClassicPatternIdSchema,
+    setup_grade: SetupGradeSchema,
+    predicted_probability: z.number().min(0).max(1),
+    status: TradeOutcomeStatusSchema,
+    contracts: z.number().int().min(0),
+    planned_entry_price: z.number().positive(),
+    actual_fill_price: z.number().positive().nullable().optional(),
+    actual_exit_price: z.number().positive().nullable().optional(),
+    slippage_ticks: z.number().default(0),
+    fees_usd: z.number().min(0).default(0),
+    realized_pnl_usd: z.number().default(0),
+    realized_r_multiple: z.number().default(0),
+    adherence_tags: z.array(z.string()).default([]),
+    notes: z.string().nullable().optional(),
+    broker_execution_id: z.string().nullable().optional(),
+  })
+  .strict();
+export type TradeOutcome = z.infer<typeof TradeOutcomeSchema>;
+
+export const PatternPerformanceBucketSchema = z
+  .object({
+    key: z.string().min(1),
+    total_logged: z.number().int().min(0),
+    taken_count: z.number().int().min(0),
+    win_count: z.number().int().min(0),
+    loss_count: z.number().int().min(0),
+    win_rate: z.number().min(0).max(1),
+    avg_r_multiple: z.number(),
+    net_pnl_usd: z.number(),
+  })
+  .strict();
+export type PatternPerformanceBucket = z.infer<
+  typeof PatternPerformanceBucketSchema
+>;
+
+export const AnalyticsSummarySchema = z
+  .object({
+    total_evaluations: z.number().int().min(0),
+    stage0_pass_count: z.number().int().min(0),
+    stage1_veto_count: z.number().int().min(0),
+    total_outcomes: z.number().int().min(0),
+    taken_trades: z.number().int().min(0),
+    skipped_or_missed: z.number().int().min(0),
+    win_rate: z.number().min(0).max(1),
+    profit_factor: z.number().nullable().optional(),
+    avg_realized_r: z.number().default(0),
+    net_realized_pnl_usd: z.number().default(0),
+    avg_slippage_ticks: z.number().default(0),
+    brier_score: z.number().nullable().optional(),
+    total_tokens_spent: z.number().int().min(0).default(0),
+    by_pattern: z.array(PatternPerformanceBucketSchema).default([]),
+    by_grade: z.array(PatternPerformanceBucketSchema).default([]),
+  })
+  .strict();
+export type AnalyticsSummary = z.infer<typeof AnalyticsSummarySchema>;

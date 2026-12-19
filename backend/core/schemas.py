@@ -452,6 +452,21 @@ AccountRoutingDecision = Literal[
 PortfolioRoutingMode = Literal["single_active", "multi_account_tailored"]
 DecisionPrimitiveKind = Literal["noul", "choice", "score"]
 CatalystImpact = Literal["high", "medium"]
+TradeOutcomeStatus = Literal[
+    "TAKEN_WIN",
+    "TAKEN_LOSS",
+    "TAKEN_BREAKEVEN",
+    "SKIPPED",
+    "MISSED",
+    "BLOCKED",
+]
+AlertChannelKind = Literal["browser_push", "slack_webhook", "discord_webhook"]
+DecisionDriverName = Literal[
+    "offline_deterministic",
+    "jev_openrouter",
+    "neohorse_local",
+    "flash_fallback",
+]
 
 _ACTIONABLE_ROUTING_DECISIONS: frozenset[AccountRoutingDecision] = frozenset(
     {"EXECUTE_MANUAL", "DOWNSIZED_FOR_STATE"}
@@ -813,3 +828,70 @@ class ProvenanceRecord(BaseModel):
     stage2_prompt_sha256: str | None = None
     tokens_spent: int = Field(default=0, ge=0)
     account_evaluation_traces: list[str] = Field(default_factory=list)
+
+
+class TradeOutcome(BaseModel):
+    """Persisted realized trade outcome linked to setup, plan, and immutable proof."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    outcome_id: str = Field(min_length=1)
+    recorded_at_utc: datetime
+    account_id: str = Field(min_length=1)
+    setup_id: str = Field(min_length=1)
+    plan_id: str = Field(min_length=1)
+    proof_id: str = Field(min_length=1)
+    symbol: FuturesRootSymbol
+    execution_symbol: FuturesRootSymbol
+    pattern_id: ClassicPatternId
+    setup_grade: SetupGrade
+    predicted_probability: float = Field(ge=0.0, le=1.0)
+    status: TradeOutcomeStatus
+    contracts: int = Field(ge=0)
+    planned_entry_price: float = Field(gt=0.0)
+    actual_fill_price: float | None = Field(default=None, gt=0.0)
+    actual_exit_price: float | None = Field(default=None, gt=0.0)
+    slippage_ticks: float = 0.0
+    fees_usd: float = Field(default=0.0, ge=0.0)
+    realized_pnl_usd: float = 0.0
+    realized_r_multiple: float = 0.0
+    adherence_tags: list[str] = Field(default_factory=list)
+    notes: str | None = None
+    broker_execution_id: str | None = None
+
+
+class PatternPerformanceBucket(BaseModel):
+    """Aggregated outcome metrics grouped by pattern_id or setup_grade."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(min_length=1)
+    total_logged: int = Field(ge=0)
+    taken_count: int = Field(ge=0)
+    win_count: int = Field(ge=0)
+    loss_count: int = Field(ge=0)
+    win_rate: float = Field(ge=0.0, le=1.0)
+    avg_r_multiple: float
+    net_pnl_usd: float
+
+
+class AnalyticsSummary(BaseModel):
+    """Aggregated strategy performance, slippage, veto rate, and Brier calibration."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    total_evaluations: int = Field(ge=0)
+    stage0_pass_count: int = Field(ge=0)
+    stage1_veto_count: int = Field(ge=0)
+    total_outcomes: int = Field(ge=0)
+    taken_trades: int = Field(ge=0)
+    skipped_or_missed: int = Field(ge=0)
+    win_rate: float = Field(ge=0.0, le=1.0)
+    profit_factor: float | None = None
+    avg_realized_r: float = 0.0
+    net_realized_pnl_usd: float = 0.0
+    avg_slippage_ticks: float = 0.0
+    brier_score: float | None = None
+    total_tokens_spent: int = Field(default=0, ge=0)
+    by_pattern: list[PatternPerformanceBucket] = Field(default_factory=list)
+    by_grade: list[PatternPerformanceBucket] = Field(default_factory=list)

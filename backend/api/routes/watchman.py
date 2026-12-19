@@ -6,15 +6,19 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
+from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 
 from backend.api.routes import AppContainer, get_container
 from backend.core.account_evaluator import RuleProfileSanitizationError, parse_rule_profile_yaml
+from backend.core.analytics import compute_analytics_summary, outcomes_to_csv
 from backend.core.schemas import (
     AccountState,
+    AnalyticsSummary,
     ClassicPatternId,
     FuturesRootSymbol,
     OHLCVBar,
@@ -22,15 +26,20 @@ from backend.core.schemas import (
     ProvenanceRecord,
     RuleProfile,
     SetupEvaluationEnvelope,
+    SetupGrade,
     SetupTimeframe,
+    TradeOutcome,
+    TradeOutcomeStatus,
 )
 from backend.db.models import (
     AccountStateRow,
     ProvenanceRow,
     RuleProfileRow,
     TailoredOrderPlanRow,
+    TradeOutcomeRow,
     TradeSetupRow,
 )
+from backend.extensions.notifications import NotificationPolicy
 
 router = APIRouter(prefix="/api", tags=["watchman"])
 ContainerDep = Annotated[AppContainer, Depends(get_container)]
@@ -41,6 +50,8 @@ _ALLOWED_FIXTURE_IDS: frozenset[str] = frozenset(
         "mnq_5m_orb_clean",
         "mnq_5m_wick_trap_chop",
         "nq_5m_wide_atr_downshift",
+        "mnq_5m_vwap_reclaim",
+        "mnq_5m_bull_flag",
     }
 )
 
@@ -71,7 +82,9 @@ class EvaluateCloseRequest(BaseModel):
     symbol: FuturesRootSymbol = "MNQ"
     timeframe: SetupTimeframe = "5m"
     pattern_id: ClassicPatternId = "orb_15m"
-    min_rvol: float = Field(default=1.3, ge=0.0)
+    min_rvol: float | None = Field(default=None, ge=0.0)
+    min_grade: SetupGrade = "A"
+    slack_enabled: bool = False
     fixture_id: str | None = None
     slice_len: int | None = Field(default=None, ge=1, le=500)
     bars: list[OHLCVBar] | None = None
@@ -89,6 +102,36 @@ class EvaluateCloseResponse(BaseModel):
     heartbeat_message: str
     envelope: SetupEvaluationEnvelope | None = None
     input_bars: list[OHLCVBar]
+    alert_dispatched: bool = False
+    alert_preview: str | None = None
+
+
+class RecordOutcomeRequest(BaseModel):
+    """Request DTO to persist a realized trade outcome and update active AccountState."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    account_id: str = Field(min_length=1)
+    setup_id: str = Field(min_length=1)
+    plan_id: str = Field(min_length=1)
+    proof_id: str = Field(min_length=1)
+    symbol: FuturesRootSymbol
+    execution_symbol: FuturesRootSymbol
+    pattern_id: ClassicPatternId
+    setup_grade: SetupGrade
+    predicted_probability: float = Field(ge=0.0, le=1.0)
+    status: TradeOutcomeStatus
+    contracts: int = Field(ge=0)
+    planned_entry_price: float = Field(gt=0.0)
+    actual_fill_price: float | None = Field(default=None, gt=0.0)
+    actual_exit_price: float | None = Field(default=None, gt=0.0)
+    slippage_ticks: float = 0.0
+    fees_usd: float = Field(default=0.0, ge=0.0)
+    realized_pnl_usd: float = 0.0
+    realized_r_multiple: float = 0.0
+    adherence_tags: list[str] = Field(default_factory=list)
+    notes: str | None = None
+    broker_execution_id: str | None = None
 
 
 def _load_active_account(container: AppContainer) -> AccountState:
@@ -249,6 +292,8 @@ def evaluate_bar_close(
         )
 
     envelope: SetupEvaluationEnvelope | None = None
+    alert_dispatched = False
+    alert_preview: str | None = None
     if setup is not None:
         envelope, traces = container.account_evaluator.evaluate_portfolio(
             setup=setup,
@@ -261,6 +306,17 @@ def evaluate_bar_close(
             clock_utc=payload.clock_utc,
         )
         provenance = provenance.model_copy(update={"account_evaluation_traces": traces})
+        dispatch_result = container.notification_dispatcher.dispatch(
+            envelope,
+            NotificationPolicy(
+                min_grade=payload.min_grade,
+                browser_push_enabled=True,
+                slack_enabled=payload.slack_enabled,
+            ),
+            deliver_live=False,
+        )
+        alert_dispatched = dispatch_result.qualified
+        alert_preview = dispatch_result.preview_text
 
     with container.session_factory() as session:
         session.merge(
@@ -306,6 +362,8 @@ def evaluate_bar_close(
         heartbeat_message=heartbeat_message,
         envelope=envelope,
         input_bars=bars,
+        alert_dispatched=alert_dispatched,
+        alert_preview=alert_preview,
     )
 
 
@@ -320,3 +378,122 @@ def get_proof_record(proof_id: str, container: ContainerDep) -> ProvenanceRecord
                 detail=f"Proof record '{proof_id}' not found.",
             )
         return ProvenanceRecord.model_validate_json(row.payload_json)
+
+
+@router.post("/watchman/outcomes", response_model=TradeOutcome)
+def record_trade_outcome(
+    payload: RecordOutcomeRequest,
+    container: ContainerDep,
+) -> TradeOutcome:
+    """Persist a TradeOutcome and atomically update the matching AccountState buffers."""
+    now = datetime.now(UTC)
+    outcome = TradeOutcome(
+        outcome_id=f"out-{uuid4().hex[:12]}",
+        recorded_at_utc=now,
+        account_id=payload.account_id,
+        setup_id=payload.setup_id,
+        plan_id=payload.plan_id,
+        proof_id=payload.proof_id,
+        symbol=payload.symbol,
+        execution_symbol=payload.execution_symbol,
+        pattern_id=payload.pattern_id,
+        setup_grade=payload.setup_grade,
+        predicted_probability=payload.predicted_probability,
+        status=payload.status,
+        contracts=payload.contracts,
+        planned_entry_price=payload.planned_entry_price,
+        actual_fill_price=payload.actual_fill_price,
+        actual_exit_price=payload.actual_exit_price,
+        slippage_ticks=payload.slippage_ticks,
+        fees_usd=payload.fees_usd,
+        realized_pnl_usd=payload.realized_pnl_usd,
+        realized_r_multiple=payload.realized_r_multiple,
+        adherence_tags=payload.adherence_tags,
+        notes=payload.notes,
+        broker_execution_id=payload.broker_execution_id,
+    )
+
+    is_taken = outcome.status in {"TAKEN_WIN", "TAKEN_LOSS", "TAKEN_BREAKEVEN"}
+    with container.session_factory() as session:
+        session.add(
+            TradeOutcomeRow(
+                outcome_id=outcome.outcome_id,
+                recorded_at_utc=outcome.recorded_at_utc,
+                account_id=outcome.account_id,
+                setup_id=outcome.setup_id,
+                plan_id=outcome.plan_id,
+                proof_id=outcome.proof_id,
+                pattern_id=outcome.pattern_id,
+                status=outcome.status,
+                payload_json=outcome.model_dump_json(),
+            )
+        )
+        acc_row = session.get(AccountStateRow, outcome.account_id)
+        if acc_row is not None and is_taken:
+            acc = AccountState.model_validate_json(acc_row.payload_json)
+            profile = container.rule_profiles.get(acc.rule_profile_id)
+            next_daily = round(acc.realized_daily_pnl_usd + outcome.realized_pnl_usd, 2)
+            next_balance = max(1.0, round(acc.current_balance_usd + outcome.realized_pnl_usd, 2))
+            next_hwm = max(acc.high_water_mark_usd, next_balance)
+            max_dd = profile.max_trailing_drawdown_usd if profile else 2000.0
+            max_daily = profile.max_daily_loss_usd if profile else 1000.0
+            raw_floor = next_hwm - (max_dd if max_dd is not None else 2000.0)
+            updated_acc = acc.model_copy(
+                update={
+                    "current_balance_usd": next_balance,
+                    "high_water_mark_usd": next_hwm,
+                    "realized_daily_pnl_usd": next_daily,
+                    "remaining_daily_loss_usd": round(max_daily + next_daily, 2),
+                    "distance_to_drawdown_floor_usd": round(next_balance - raw_floor, 2),
+                    "trades_taken_today": acc.trades_taken_today + 1,
+                }
+            )
+            acc_row.updated_at_utc = now
+            acc_row.payload_json = updated_acc.model_dump_json()
+        session.commit()
+
+    return outcome
+
+
+@router.get("/watchman/outcomes", response_model=list[TradeOutcome])
+def list_trade_outcomes(
+    container: ContainerDep,
+    account_id: str | None = None,
+    pattern_id: ClassicPatternId | None = None,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+) -> list[TradeOutcome]:
+    """List persisted TradeOutcome records newest first."""
+    stmt = select(TradeOutcomeRow).order_by(TradeOutcomeRow.recorded_at_utc.desc()).limit(limit)
+    if account_id is not None:
+        stmt = stmt.where(TradeOutcomeRow.account_id == account_id)
+    if pattern_id is not None:
+        stmt = stmt.where(TradeOutcomeRow.pattern_id == pattern_id)
+    with container.session_factory() as session:
+        rows = session.scalars(stmt).all()
+    return [TradeOutcome.model_validate_json(r.payload_json) for r in rows]
+
+
+@router.get("/watchman/analytics", response_model=AnalyticsSummary)
+def get_watchman_analytics(container: ContainerDep) -> AnalyticsSummary:
+    """Compute strategy performance, Stage 1 veto count, and Brier calibration summary."""
+    with container.session_factory() as session:
+        proof_rows = session.scalars(select(ProvenanceRow)).all()
+        outcome_rows = session.scalars(select(TradeOutcomeRow)).all()
+    proofs = [ProvenanceRecord.model_validate_json(r.payload_json) for r in proof_rows]
+    outcomes = [TradeOutcome.model_validate_json(r.payload_json) for r in outcome_rows]
+    return compute_analytics_summary(proofs, outcomes)
+
+
+@router.get("/watchman/outcomes/export.csv", response_class=PlainTextResponse)
+def export_trade_outcomes_csv(container: ContainerDep) -> PlainTextResponse:
+    """Download all persisted TradeOutcome rows as RFC-4180 CSV."""
+    with container.session_factory() as session:
+        outcome_rows = session.scalars(
+            select(TradeOutcomeRow).order_by(TradeOutcomeRow.recorded_at_utc.desc())
+        ).all()
+    outcomes = [TradeOutcome.model_validate_json(r.payload_json) for r in outcome_rows]
+    return PlainTextResponse(
+        content=outcomes_to_csv(outcomes),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="fastpath_outcomes.csv"'},
+    )

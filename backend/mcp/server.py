@@ -24,6 +24,7 @@ from backend.core.risk_engine import RiskEngine
 from backend.core.schemas import (
     AccountRiskProfile,
     AccountState,
+    AnalyticsSummary,
     BatchEvaluationRequest,
     BatchEvaluationResponse,
     ExtensionManifest,
@@ -38,6 +39,7 @@ from backend.core.schemas import (
     StrategyDefinition,
     TailoredOrderPlan,
     TradeDirection,
+    TradeOutcome,
     TradeRecommendationCard,
     TradeSetup,
     VisualizationOverlayPayload,
@@ -187,6 +189,8 @@ def get_schemas_catalog() -> dict[str, dict[str, Any]]:
         "TailoredOrderPlan": TailoredOrderPlan.model_json_schema(),
         "SetupEvaluationEnvelope": SetupEvaluationEnvelope.model_json_schema(),
         "ProvenanceRecord": ProvenanceRecord.model_json_schema(),
+        "TradeOutcome": TradeOutcome.model_json_schema(),
+        "AnalyticsSummary": AnalyticsSummary.model_json_schema(),
     }
 
 

@@ -103,6 +103,8 @@ def test_cli_extensions_schema_evaluate_batch_and_risk_check(
         "TailoredOrderPlan",
         "SetupEvaluationEnvelope",
         "ProvenanceRecord",
+        "TradeOutcome",
+        "AnalyticsSummary",
     }
 
     assert cli_main(["schema", "dump", "--model", "TradeRecommendationCard", "--json"]) == 0
@@ -637,6 +639,8 @@ def test_fastapi_extension_schema_batch_overlay_and_mcp_routes(tmp_path: Path) -
         "TailoredOrderPlan",
         "SetupEvaluationEnvelope",
         "ProvenanceRecord",
+        "TradeOutcome",
+        "AnalyticsSummary",
     }
 
     # 4. POST /api/analysis/batch

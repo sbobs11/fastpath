@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
+import { WatchmanFixtureId } from "../lib/apiClient";
 import {
   AccountState,
+  ClassicPatternId,
   FuturesRootSymbol,
   OHLCVBar,
   RuleProfile,
@@ -12,6 +14,7 @@ import {
 interface LiveWatchViewProps {
   symbol: FuturesRootSymbol;
   timeframe: SetupTimeframe;
+  patternId: ClassicPatternId;
   minGrade: SetupGrade;
   htfEnabled: boolean;
   pushEnabled: boolean;
@@ -30,9 +33,7 @@ interface LiveWatchViewProps {
   onBackToWatch: () => void;
   onOpenProof: (proofId: string) => void;
   onOpenConfig: () => void;
-  onEvaluateFixture: (
-    fixtureId: "mnq_5m_orb_clean" | "mnq_5m_wick_trap_chop" | "nq_5m_wide_atr_downshift"
-  ) => void;
+  onEvaluateFixture: (fixtureId: WatchmanFixtureId) => void;
   onLogOutcome: (kind: "WIN" | "LOSS" | "SKIP") => void;
 }
 
@@ -227,6 +228,7 @@ function SparkCandleStrip({
 export function LiveWatchView({
   symbol,
   timeframe,
+  patternId,
   minGrade,
   htfEnabled,
   pushEnabled,
@@ -337,7 +339,12 @@ export function LiveWatchView({
               </span>
             </div>
             <p id="live-scope-subtitle" className="text-xs text-slate-400">
-              15m ORB{htfEnabled ? " · +15m/1h context" : ""} · Alert &gt;= {minGrade}
+              {patternId === "vwap_reclaim"
+                ? "VWAP Reclaim"
+                : patternId === "bull_flag"
+                  ? "Bull Flag"
+                  : "15m ORB"}
+              {htfEnabled ? " · +15m/1h context" : ""} · Alert &gt;= {minGrade}
             </p>
           </div>
 
@@ -631,6 +638,24 @@ export function LiveWatchView({
               className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-sky-500 disabled:opacity-40"
             >
               Replay Wide NQ (Downshift)
+            </button>
+            <button
+              id="btn-eval-vwap-reclaim"
+              type="button"
+              disabled={isEvaluating}
+              onClick={() => onEvaluateFixture("mnq_5m_vwap_reclaim")}
+              className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-emerald-500 disabled:opacity-40"
+            >
+              Replay VWAP Reclaim
+            </button>
+            <button
+              id="btn-eval-bull-flag"
+              type="button"
+              disabled={isEvaluating}
+              onClick={() => onEvaluateFixture("mnq_5m_bull_flag")}
+              className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-emerald-500 disabled:opacity-40"
+            >
+              Replay Bull Flag
             </button>
           </div>
 

@@ -1,19 +1,26 @@
 import { useEffect, useMemo, useState } from "react";
 import { ConfigureView } from "./components/ConfigureView";
-import { HistoryModal, SessionLogEntry } from "./components/HistoryModal";
+import { HistoryModal } from "./components/HistoryModal";
 import { LiveWatchView } from "./components/LiveWatchView";
 import { ProofModal } from "./components/ProofModal";
 import {
   ApiDataSource,
+  WatchmanFixtureId,
   evaluateBarClose,
+  exportOutcomesCsv,
+  fetchAnalyticsSummary,
   fetchProofRecord,
+  fetchTradeOutcomes,
   fetchWatchmanState,
   importRuleProfileYaml,
+  recordTradeOutcome,
   updateActiveAccount,
 } from "./lib/apiClient";
 import {
   AccountStage,
   AccountState,
+  AnalyticsSummary,
+  ClassicPatternId,
   FuturesRootSymbol,
   OHLCVBar,
   ProvenanceRecord,
@@ -21,6 +28,7 @@ import {
   SetupEvaluationEnvelope,
   SetupGrade,
   SetupTimeframe,
+  TradeOutcome,
 } from "./types/contracts";
 
 const FALLBACK_PROFILE: RuleProfile = {
@@ -86,6 +94,7 @@ export function App() {
 
   const [symbol, setSymbol] = useState<FuturesRootSymbol>("MNQ");
   const [timeframe, setTimeframe] = useState<SetupTimeframe>("5m");
+  const [patternId, setPatternId] = useState<ClassicPatternId>("orb_15m");
   const [minGrade, setMinGrade] = useState<SetupGrade>("A");
   const [htfEnabled, setHtfEnabled] = useState(true);
   const [pushEnabled, setPushEnabled] = useState(true);
@@ -100,30 +109,44 @@ export function App() {
     "Last close (10:10 ET): Inside 15m opening range — standing pat."
   );
   const [alertTimeEt, setAlertTimeEt] = useState("10:15 ET");
-  const [lastFixtureId, setLastFixtureId] = useState<
-    "mnq_5m_orb_clean" | "mnq_5m_wick_trap_chop" | "nq_5m_wide_atr_downshift" | null
-  >(null);
+  const [lastFixtureId, setLastFixtureId] = useState<WatchmanFixtureId | null>(null);
 
   const [yamlStatus, setYamlStatus] = useState<{ message: string; isError: boolean } | null>(
     null
   );
-  const [history, setHistory] = useState<SessionLogEntry[]>([]);
+  const [outcomes, setOutcomes] = useState<TradeOutcome[]>([]);
+  const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
 
   const [proofOpen, setProofOpen] = useState(false);
   const [proofRecord, setProofRecord] = useState<ProvenanceRecord | null>(null);
   const [proofError, setProofError] = useState<string | null>(null);
 
+  const refreshOutcomesAndAnalytics = async () => {
+    const [outRes, anaRes] = await Promise.all([
+      fetchTradeOutcomes(),
+      fetchAnalyticsSummary(),
+    ]);
+    setOutcomes(outRes.data);
+    setAnalytics(anaRes.data);
+  };
+
   useEffect(() => {
     let active = true;
     async function hydrate() {
-      const res = await fetchWatchmanState();
+      const [stateRes, outRes, anaRes] = await Promise.all([
+        fetchWatchmanState(),
+        fetchTradeOutcomes(),
+        fetchAnalyticsSummary(),
+      ]);
       if (!active) return;
-      if (res.data.rule_profiles.length > 0) {
-        setRuleProfiles(res.data.rule_profiles);
+      if (stateRes.data.rule_profiles.length > 0) {
+        setRuleProfiles(stateRes.data.rule_profiles);
       }
-      setActiveAccount(res.data.active_account);
-      setDataSource(res.source);
+      setActiveAccount(stateRes.data.active_account);
+      setDataSource(stateRes.source);
+      setOutcomes(outRes.data);
+      setAnalytics(anaRes.data);
     }
     void hydrate();
     return () => {
@@ -148,18 +171,30 @@ export function App() {
   };
 
   const handleEvaluateFixture = async (
-    fixtureId: "mnq_5m_orb_clean" | "mnq_5m_wick_trap_chop" | "nq_5m_wide_atr_downshift",
+    fixtureId: WatchmanFixtureId,
     accountOverride?: AccountState
   ) => {
     setIsEvaluating(true);
     setLastFixtureId(fixtureId);
     const reqSymbol: FuturesRootSymbol =
       fixtureId === "nq_5m_wide_atr_downshift" ? "NQ" : symbol === "NQ" ? "MNQ" : symbol;
+    const reqPattern: ClassicPatternId =
+      fixtureId === "mnq_5m_vwap_reclaim"
+        ? "vwap_reclaim"
+        : fixtureId === "mnq_5m_bull_flag"
+          ? "bull_flag"
+          : fixtureId === "mnq_5m_orb_clean" ||
+              fixtureId === "mnq_5m_wick_trap_chop" ||
+              fixtureId === "nq_5m_wide_atr_downshift"
+            ? "orb_15m"
+            : patternId;
     try {
       const res = await evaluateBarClose({
         symbol: reqSymbol,
         timeframe,
-        pattern_id: "orb_15m",
+        pattern_id: reqPattern,
+        min_grade: minGrade,
+        slack_enabled: slackEnabled,
         fixture_id: fixtureId,
         slice_len: 8,
         account_state: accountOverride ?? activeAccount,
@@ -167,13 +202,26 @@ export function App() {
       setDataSource(res.source);
       setHeartbeat(res.data.heartbeat_message);
       setInputBars(res.data.input_bars);
+      setPatternId(reqPattern);
       if (res.data.detected && res.data.envelope) {
         setEnvelope(res.data.envelope);
         setAlertTimeEt("10:05 ET");
         setSymbol(reqSymbol);
+        if (
+          pushEnabled &&
+          res.data.alert_dispatched &&
+          typeof window !== "undefined" &&
+          "Notification" in window &&
+          window.Notification.permission === "granted"
+        ) {
+          new window.Notification("FastPath Alert", {
+            body: res.data.alert_preview ?? res.data.heartbeat_message,
+          });
+        }
       } else {
         setEnvelope(null);
       }
+      await refreshOutcomesAndAnalytics();
     } finally {
       setIsEvaluating(false);
     }
@@ -265,6 +313,10 @@ export function App() {
         : kind === "LOSS"
           ? -plan.dollar_risk_usd
           : 0;
+    const realizedR =
+      kind === "WIN" ? plan.applied_r_multiple : kind === "LOSS" ? -1.0 : 0.0;
+    const status =
+      kind === "WIN" ? "TAKEN_WIN" : kind === "LOSS" ? "TAKEN_LOSS" : "SKIPPED";
     const label =
       kind === "WIN"
         ? `Won +${plan.applied_r_multiple.toFixed(1)}R`
@@ -272,8 +324,39 @@ export function App() {
           ? "Lost -1R"
           : "Skipped";
 
+    const outRes = await recordTradeOutcome({
+      account_id: activeAccount.account_id,
+      setup_id: envelope.setup.setup_id,
+      plan_id: plan.plan_id,
+      proof_id: envelope.setup.proof_id,
+      symbol: envelope.setup.symbol,
+      execution_symbol: plan.execution_symbol,
+      pattern_id: envelope.setup.pattern_id,
+      setup_grade: envelope.setup.setup_grade,
+      predicted_probability: envelope.setup.calibrated_probability,
+      status,
+      contracts: kind === "SKIP" ? 0 : plan.recommended_contracts,
+      planned_entry_price: plan.entry_price,
+      actual_fill_price: kind === "SKIP" ? null : plan.entry_price,
+      actual_exit_price:
+        kind === "WIN"
+          ? plan.take_profit_price
+          : kind === "LOSS"
+            ? plan.stop_loss_price
+            : null,
+      slippage_ticks: 0,
+      fees_usd: 0,
+      realized_pnl_usd: delta,
+      realized_r_multiple: realizedR,
+      adherence_tags: kind === "SKIP" ? ["manual_skip"] : ["followed_plan"],
+    });
+    setDataSource(outRes.source);
+
     const nextDaily = Math.round((activeAccount.realized_daily_pnl_usd + delta) * 100) / 100;
-    const nextBalance = Math.max(1, Math.round((activeAccount.current_balance_usd + delta) * 100) / 100);
+    const nextBalance = Math.max(
+      1,
+      Math.round((activeAccount.current_balance_usd + delta) * 100) / 100
+    );
     const nextHwm = Math.max(activeAccount.high_water_mark_usd, nextBalance);
     const rawFloor = nextHwm - (activeProfile.max_trailing_drawdown_usd ?? 2000);
     const next: AccountState = {
@@ -285,19 +368,31 @@ export function App() {
       distance_to_drawdown_floor_usd: Math.round(nextBalance - rawFloor),
       trades_taken_today: activeAccount.trades_taken_today + (kind === "SKIP" ? 0 : 1),
     };
-    await persistAccount(next);
-    setHistory((prev) => [
-      {
-        entryId: `${Date.now()}-${prev.length}`,
-        label,
-        setup: `${plan.recommended_contracts}x ${plan.execution_symbol} · ${timeframe} ORB`,
-        deltaUsd: delta,
-        proofId: envelope.setup.proof_id,
-      },
-      ...prev,
-    ]);
+    if (outRes.source === "offline") {
+      await persistAccount(next);
+    } else {
+      const stateRes = await fetchWatchmanState();
+      setActiveAccount(stateRes.data.active_account);
+    }
+    await refreshOutcomesAndAnalytics();
     setEnvelope(null);
     setHeartbeat(`Outcome logged (${label}) — back on watch.`);
+  };
+
+  const handleExportCsv = async () => {
+    const csvText = await exportOutcomesCsv();
+    if (typeof URL.createObjectURL !== "function") {
+      return;
+    }
+    const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "fastpath_outcomes.csv";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
   };
 
   const remainingDaily = Math.round(
@@ -379,7 +474,7 @@ export function App() {
               onClick={() => setHistoryOpen(true)}
               className="whitespace-nowrap text-xs text-slate-400 underline decoration-slate-700 underline-offset-4 hover:text-slate-100"
             >
-              History ({history.length})
+              History ({outcomes.length})
             </button>
           </div>
         </div>
@@ -400,6 +495,7 @@ export function App() {
           <LiveWatchView
             symbol={symbol}
             timeframe={timeframe}
+            patternId={patternId}
             minGrade={minGrade}
             htfEnabled={htfEnabled}
             pushEnabled={pushEnabled}
@@ -425,6 +521,7 @@ export function App() {
           <ConfigureView
             symbol={symbol}
             timeframe={timeframe}
+            patternId={patternId}
             minGrade={minGrade}
             htfEnabled={htfEnabled}
             pushEnabled={pushEnabled}
@@ -435,6 +532,7 @@ export function App() {
             yamlStatus={yamlStatus}
             onChangeSymbol={setSymbol}
             onChangeTimeframe={setTimeframe}
+            onChangePattern={setPatternId}
             onChangeMinGrade={setMinGrade}
             onToggleHtf={() => setHtfEnabled((prev) => !prev)}
             onTogglePush={() => setPushEnabled((prev) => !prev)}
@@ -462,11 +560,12 @@ export function App() {
 
       <HistoryModal
         isOpen={historyOpen}
-        entries={history}
+        outcomes={outcomes}
+        analytics={analytics}
         showCad={showCad}
         fxRate={activeAccount.fx_usd_to_cad_display}
+        onExportCsv={() => void handleExportCsv()}
         onReset={() => {
-          setHistory([]);
           setEnvelope(null);
           void persistAccount({
             ...FALLBACK_ACCOUNT,

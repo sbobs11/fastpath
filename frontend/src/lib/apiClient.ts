@@ -3,6 +3,8 @@ import {
   AccountRiskProfile,
   AccountState,
   AccountStateSchema,
+  AnalyticsSummary,
+  AnalyticsSummarySchema,
   CapabilitiesManifest,
   CapabilitiesManifestSchema,
   ClassicPatternId,
@@ -25,10 +27,14 @@ import {
   RuleProfile,
   RuleProfileSchema,
   SetupEvaluationEnvelopeSchema,
+  SetupGrade,
   SetupTimeframe,
   StrategiesCatalogResponse,
   StrategiesCatalogResponseSchema,
   StrategyDefinition,
+  TradeOutcome,
+  TradeOutcomeSchema,
+  TradeOutcomeStatus,
   TradeRecommendationCard,
   TradeRecommendationCardSchema,
   VisualizationOverlayPayload,
@@ -37,6 +43,8 @@ import {
 import mnqCleanFixture from "../../../backend/tests/fixtures/mnq_5m_orb_clean.json";
 import mnqTrapFixture from "../../../backend/tests/fixtures/mnq_5m_wick_trap_chop.json";
 import nqWideFixture from "../../../backend/tests/fixtures/nq_5m_wide_atr_downshift.json";
+import mnqVwapReclaimFixture from "../../../backend/tests/fixtures/mnq_5m_vwap_reclaim.json";
+import mnqBullFlagFixture from "../../../backend/tests/fixtures/mnq_5m_bull_flag.json";
 
 export type ApiDataSource = "live" | "offline";
 
@@ -1184,18 +1192,53 @@ export const EvaluateCloseResponseSchema = z
     heartbeat_message: z.string().min(1),
     envelope: SetupEvaluationEnvelopeSchema.nullable().optional(),
     input_bars: z.array(OHLCVBarSchema),
+    alert_dispatched: z.boolean().optional().default(false),
+    alert_preview: z.string().nullable().optional(),
   })
   .strict();
 export type EvaluateCloseResponse = z.infer<typeof EvaluateCloseResponseSchema>;
+
+export type WatchmanFixtureId =
+  | "mnq_5m_orb_clean"
+  | "mnq_5m_wick_trap_chop"
+  | "nq_5m_wide_atr_downshift"
+  | "mnq_5m_vwap_reclaim"
+  | "mnq_5m_bull_flag";
 
 export interface EvaluateBarCloseRequest {
   symbol: FuturesRootSymbol;
   timeframe: SetupTimeframe;
   pattern_id?: ClassicPatternId;
   min_rvol?: number;
-  fixture_id: "mnq_5m_orb_clean" | "mnq_5m_wick_trap_chop" | "nq_5m_wide_atr_downshift";
+  min_grade?: SetupGrade;
+  slack_enabled?: boolean;
+  fixture_id: WatchmanFixtureId;
   slice_len?: number;
   account_state?: AccountState;
+}
+
+export interface RecordOutcomeInput {
+  account_id: string;
+  setup_id: string;
+  plan_id: string;
+  proof_id: string;
+  symbol: FuturesRootSymbol;
+  execution_symbol: FuturesRootSymbol;
+  pattern_id: ClassicPatternId;
+  setup_grade: SetupGrade;
+  predicted_probability: number;
+  status: TradeOutcomeStatus;
+  contracts: number;
+  planned_entry_price: number;
+  actual_fill_price?: number | null;
+  actual_exit_price?: number | null;
+  slippage_ticks?: number;
+  fees_usd?: number;
+  realized_pnl_usd?: number;
+  realized_r_multiple?: number;
+  adherence_tags?: string[];
+  notes?: string | null;
+  broker_execution_id?: string | null;
 }
 
 const OFFLINE_RULE_PROFILES: RuleProfile[] = [
@@ -1312,18 +1355,28 @@ const FIXTURE_MAP: Record<
     ...nqWideFixture,
     bars: nqWideFixture.bars.map((b) => OHLCVBarSchema.parse(b)),
   },
+  mnq_5m_vwap_reclaim: {
+    ...mnqVwapReclaimFixture,
+    bars: mnqVwapReclaimFixture.bars.map((b) => OHLCVBarSchema.parse(b)),
+  },
+  mnq_5m_bull_flag: {
+    ...mnqBullFlagFixture,
+    bars: mnqBullFlagFixture.bars.map((b) => OHLCVBarSchema.parse(b)),
+  },
 };
 
 const offlineWatchman = {
   ruleProfiles: structuredClone(OFFLINE_RULE_PROFILES),
   activeAccount: structuredClone(OFFLINE_DEFAULT_ACCOUNT),
   proofs: new Map<string, ProvenanceRecord>(),
+  outcomes: [] as TradeOutcome[],
 };
 
 export function resetOfflineWatchmanState(): void {
   offlineWatchman.ruleProfiles = structuredClone(OFFLINE_RULE_PROFILES);
   offlineWatchman.activeAccount = structuredClone(OFFLINE_DEFAULT_ACCOUNT);
   offlineWatchman.proofs.clear();
+  offlineWatchman.outcomes = [];
 }
 
 function roundTick(price: number, tick: number): number {
@@ -1356,11 +1409,34 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
   const barRange = Math.max(last.high - last.low, spec.tickSize);
   const upperWickRatio = (last.high - Math.max(last.open, last.close)) / barRange;
 
+  const patternId: ClassicPatternId =
+    req.pattern_id ??
+    (req.fixture_id === "mnq_5m_vwap_reclaim"
+      ? "vwap_reclaim"
+      : req.fixture_id === "mnq_5m_bull_flag"
+        ? "bull_flag"
+        : "orb_15m");
+  const minRvol = req.min_rvol ?? (patternId === "orb_15m" ? 1.3 : 1.2);
+  const priorPullback = bars.slice(-4, -1);
+  const flagHigh = Math.max(...priorPullback.map((b) => b.high));
+  const flagLow = Math.min(...priorPullback.map((b) => b.low));
+
   const isCleanLong =
-    last.close > orbHigh &&
-    last.close >= vwap &&
-    rvol >= (req.min_rvol ?? 1.3) &&
-    upperWickRatio < 0.55;
+    patternId === "vwap_reclaim"
+      ? last.close > vwap &&
+        priorPullback.some((b) => b.low <= vwap + 1.5 && b.close <= vwap + 0.5) &&
+        rvol >= minRvol &&
+        upperWickRatio < 0.55
+      : patternId === "bull_flag"
+        ? last.close > flagHigh &&
+          last.close > vwap &&
+          priorPullback.every((b) => b.low >= vwap - 1.0) &&
+          rvol >= minRvol &&
+          upperWickRatio < 0.55
+        : last.close > orbHigh &&
+          last.close >= vwap &&
+          rvol >= minRvol &&
+          upperWickRatio < 0.55;
 
   if (!isCleanLong) {
     const reason =
@@ -1374,10 +1450,10 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
       created_at_utc: last.timestamp_utc,
       symbol,
       timeframe: req.timeframe,
-      pattern_id: req.pattern_id ?? "orb_15m",
+      pattern_id: patternId,
       input_bars: bars,
       stage0_passed: false,
-      stage0_trace: `pattern=orb_15m symbol=${symbol} tf=${req.timeframe} rvol=${rvol.toFixed(2)}x -> ${reason}`,
+      stage0_trace: `pattern=${patternId} symbol=${symbol} tf=${req.timeframe} rvol=${rvol.toFixed(2)}x -> ${reason}`,
       tokens_spent: 0,
       account_evaluation_traces: [],
     });
@@ -1388,13 +1464,20 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
       heartbeat_message: reason,
       envelope: null,
       input_bars: bars,
+      alert_dispatched: false,
+      alert_preview: null,
     };
   }
 
   const atrSimple =
     bars.reduce((acc, b) => acc + (b.high - b.low), 0) / Math.max(1, bars.length);
-  const rawStop = Math.max(orbLow, Math.min(orbMid, last.close - Math.max(atrSimple, 1.0)));
-  const stopPrice = roundTick(rawStop, spec.tickSize);
+  const rawStop =
+    patternId === "vwap_reclaim"
+      ? flagLow - 1.0
+      : patternId === "bull_flag"
+        ? flagLow - 0.5
+        : Math.max(orbLow, Math.min(orbMid, last.close - Math.max(atrSimple, 1.0)));
+  const stopPrice = roundTick(Math.min(rawStop, last.close - 1.0), spec.tickSize);
   const stopPts = Math.round(Math.abs(last.close - stopPrice) * 10000) / 10000;
   const stopTicks = Math.max(1, Math.round(stopPts / spec.tickSize));
 
@@ -1489,6 +1572,13 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
     notes.join(" ") ||
     `Full ${appliedR.toFixed(1)}R target capture (${ddPct.toFixed(1)}% of drawdown buffer).`;
 
+  const grade: SetupGrade = rvol >= 1.75 ? "A+" : rvol >= 1.45 ? "A" : "B+";
+  const thesisLabel =
+    patternId === "vwap_reclaim"
+      ? `Confirmed VWAP reclaim (long) at ${last.close.toFixed(2)}`
+      : patternId === "bull_flag"
+        ? `Confirmed bull flag breakout at ${last.close.toFixed(2)}`
+        : `Confirmed 15m ORB long breakout at ${last.close.toFixed(2)}`;
   const setupId = `stp-off-${Date.now().toString(36)}`;
   const envelope = SetupEvaluationEnvelopeSchema.parse({
     envelope_id: `env-off-${Date.now().toString(36)}`,
@@ -1500,7 +1590,7 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
       symbol,
       front_month_code: spec.frontMonth,
       timeframe: req.timeframe,
-      pattern_id: req.pattern_id ?? "orb_15m",
+      pattern_id: patternId,
       direction: "long",
       entry_zone_low: roundTick(last.close - 1, spec.tickSize),
       entry_zone_high: roundTick(last.close + 1, spec.tickSize),
@@ -1509,8 +1599,8 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
       stop_distance_points: stopPts,
       stop_ticks: stopTicks,
       reference_r_multiples: [1.5, 2.0, 3.0],
-      setup_grade: rvol >= 1.5 ? "A" : "B+",
-      calibrated_probability: rvol >= 1.5 ? 0.74 : 0.68,
+      setup_grade: grade,
+      calibrated_probability: rvol >= 1.75 ? 0.8 : rvol >= 1.45 ? 0.75 : 0.68,
       regime_tag: stopPts >= 19 ? "high_volatility" : "trend_expansion",
       htf_context: {
         orb_15m_high: orbHigh,
@@ -1520,10 +1610,10 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
         nearest_1h_resistance: Math.max(...bars.map((b) => b.high)),
         nearest_1h_support: Math.min(...bars.map((b) => b.low)),
       },
-      thesis_summary: `Confirmed 15m ORB long breakout at ${last.close.toFixed(2)} (RVOL ${rvol.toFixed(2)}x, stop ${stopTicks} ticks).`,
+      thesis_summary: `${thesisLabel} (RVOL ${rvol.toFixed(2)}x, stop ${stopTicks} ticks).`,
       bear_risks: [
         `Entry sits ${(last.close - vwap).toFixed(2)} pts above VWAP (${vwap.toFixed(2)}); favor a limit fill.`,
-        `Confirm follow-through holds above ORB high ${orbHigh.toFixed(2)}.`,
+        `Confirm follow-through holds above structure.`,
       ],
     },
     routing_policy: {
@@ -1567,10 +1657,41 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
     created_at_utc: last.timestamp_utc,
     symbol,
     timeframe: req.timeframe,
-    pattern_id: req.pattern_id ?? "orb_15m",
+    pattern_id: patternId,
     input_bars: bars,
     stage0_passed: true,
-    stage0_trace: `pattern=orb_15m symbol=${symbol} tf=${req.timeframe} orb=[${orbLow.toFixed(2)}, ${orbHigh.toFixed(2)}] vwap=${vwap.toFixed(2)} rvol=${rvol.toFixed(2)}x`,
+    stage0_trace: `pattern=${patternId} symbol=${symbol} tf=${req.timeframe} orb=[${orbLow.toFixed(2)}, ${orbHigh.toFixed(2)}] vwap=${vwap.toFixed(2)} rvol=${rvol.toFixed(2)}x`,
+    stage1_decision: {
+      provider_used: "offline_deterministic",
+      latency_ms: 0.4,
+      input_tokens: 0,
+      answers: [
+        {
+          question_id: "q_wick_trap",
+          kind: "noul",
+          probability_true: Number(Math.min(0.95, 0.08 + upperWickRatio * 0.85).toFixed(4)),
+          confidence: 0.88,
+        },
+        {
+          question_id: "q_trend_aligned",
+          kind: "noul",
+          probability_true: 0.86,
+          confidence: 0.86,
+        },
+        {
+          question_id: "q_regime",
+          kind: "choice",
+          selected_option: stopPts >= 19 ? "high_volatility" : "trend_expansion",
+          option_probabilities: {
+            trend_expansion: stopPts >= 19 ? 0.28 : 0.72,
+            range_chop: 0.13,
+            high_volatility: stopPts >= 19 ? 0.59 : 0.15,
+          },
+          confidence: stopPts >= 19 ? 0.59 : 0.72,
+        },
+      ],
+    },
+    stage2_prompt_sha256: "00000000offline00000000bearcritique000000000000000000000000000000",
     tokens_spent: 0,
     account_evaluation_traces: [
       `${account.label} [${account.account_stage}] -> ${routingDecision}: ${finalQty}x ${execSymbol} (risk=$${dollarRisk.toFixed(2)}) — ${rationale}`,
@@ -1584,6 +1705,8 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
     heartbeat_message: envelope.setup.thesis_summary,
     envelope,
     input_bars: bars,
+    alert_dispatched: true,
+    alert_preview: `[FastPath Grade ${grade}] ${symbol} ${req.timeframe} (${patternId})`,
   };
 }
 
@@ -1724,6 +1847,179 @@ export async function fetchProofRecord(
       return structuredClone(found);
     }
   );
+}
+
+function buildOfflineAnalyticsSummary(): AnalyticsSummary {
+  const proofs = Array.from(offlineWatchman.proofs.values());
+  const outcomes = offlineWatchman.outcomes;
+  const takenStatuses = new Set<TradeOutcomeStatus>([
+    "TAKEN_WIN",
+    "TAKEN_LOSS",
+    "TAKEN_BREAKEVEN",
+  ]);
+  const skippedStatuses = new Set<TradeOutcomeStatus>(["SKIPPED", "MISSED", "BLOCKED"]);
+  const taken = outcomes.filter((o) => takenStatuses.has(o.status));
+  const wins = taken.filter((o) => o.status === "TAKEN_WIN").length;
+  const grossWins = taken
+    .filter((o) => o.realized_pnl_usd > 0)
+    .reduce((acc, o) => acc + o.realized_pnl_usd, 0);
+  const grossLosses = taken
+    .filter((o) => o.realized_pnl_usd < 0)
+    .reduce((acc, o) => acc + o.realized_pnl_usd, 0);
+  const binary = taken.filter(
+    (o) => o.status === "TAKEN_WIN" || o.status === "TAKEN_LOSS"
+  );
+  const brier =
+    binary.length > 0
+      ? Number(
+          (
+            binary.reduce((acc, o) => {
+              const y = o.status === "TAKEN_WIN" ? 1 : 0;
+              return acc + (o.predicted_probability - y) ** 2;
+            }, 0) / binary.length
+          ).toFixed(4)
+        )
+      : null;
+
+  return AnalyticsSummarySchema.parse({
+    total_evaluations: proofs.length,
+    stage0_pass_count: proofs.filter((p) => p.stage0_passed).length,
+    stage1_veto_count: proofs.filter(
+      (p) =>
+        p.stage0_passed &&
+        p.stage1_decision != null &&
+        p.stage2_prompt_sha256 == null
+    ).length,
+    total_outcomes: outcomes.length,
+    taken_trades: taken.length,
+    skipped_or_missed: outcomes.filter((o) => skippedStatuses.has(o.status)).length,
+    win_rate: taken.length > 0 ? Number((wins / taken.length).toFixed(4)) : 0,
+    profit_factor:
+      grossLosses < 0 ? Number((grossWins / Math.abs(grossLosses)).toFixed(4)) : null,
+    avg_realized_r:
+      taken.length > 0
+        ? Number(
+            (
+              taken.reduce((acc, o) => acc + o.realized_r_multiple, 0) / taken.length
+            ).toFixed(4)
+          )
+        : 0,
+    net_realized_pnl_usd: Number(
+      taken.reduce((acc, o) => acc + o.realized_pnl_usd, 0).toFixed(2)
+    ),
+    avg_slippage_ticks:
+      taken.length > 0
+        ? Number(
+            (taken.reduce((acc, o) => acc + o.slippage_ticks, 0) / taken.length).toFixed(4)
+          )
+        : 0,
+    brier_score: brier,
+    total_tokens_spent: proofs.reduce((acc, p) => acc + p.tokens_spent, 0),
+    by_pattern: [],
+    by_grade: [],
+  });
+}
+
+export async function recordTradeOutcome(
+  input: RecordOutcomeInput
+): Promise<ApiResult<TradeOutcome>> {
+  return fetchJsonOrOffline(
+    "/api/watchman/outcomes",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(input),
+    },
+    (payload) => {
+      const parsed = TradeOutcomeSchema.parse(payload);
+      offlineWatchman.outcomes = [parsed, ...offlineWatchman.outcomes];
+      return parsed;
+    },
+    () => {
+      const outcome = TradeOutcomeSchema.parse({
+        outcome_id: `out-off-${Date.now().toString(36)}-${offlineWatchman.outcomes.length}`,
+        recorded_at_utc: new Date().toISOString(),
+        account_id: input.account_id,
+        setup_id: input.setup_id,
+        plan_id: input.plan_id,
+        proof_id: input.proof_id,
+        symbol: input.symbol,
+        execution_symbol: input.execution_symbol,
+        pattern_id: input.pattern_id,
+        setup_grade: input.setup_grade,
+        predicted_probability: input.predicted_probability,
+        status: input.status,
+        contracts: input.contracts,
+        planned_entry_price: input.planned_entry_price,
+        actual_fill_price: input.actual_fill_price ?? null,
+        actual_exit_price: input.actual_exit_price ?? null,
+        slippage_ticks: input.slippage_ticks ?? 0,
+        fees_usd: input.fees_usd ?? 0,
+        realized_pnl_usd: input.realized_pnl_usd ?? 0,
+        realized_r_multiple: input.realized_r_multiple ?? 0,
+        adherence_tags: input.adherence_tags ?? [],
+        notes: input.notes ?? null,
+        broker_execution_id: input.broker_execution_id ?? null,
+      });
+      offlineWatchman.outcomes = [outcome, ...offlineWatchman.outcomes];
+      return structuredClone(outcome);
+    }
+  );
+}
+
+export async function fetchTradeOutcomes(): Promise<ApiResult<TradeOutcome[]>> {
+  return fetchJsonOrOffline(
+    "/api/watchman/outcomes",
+    { method: "GET", headers: { Accept: "application/json" } },
+    (payload) => {
+      const parsed = TradeOutcomeSchema.array().parse(payload);
+      offlineWatchman.outcomes = structuredClone(parsed);
+      return parsed;
+    },
+    () => structuredClone(offlineWatchman.outcomes)
+  );
+}
+
+export async function fetchAnalyticsSummary(): Promise<ApiResult<AnalyticsSummary>> {
+  return fetchJsonOrOffline(
+    "/api/watchman/analytics",
+    { method: "GET", headers: { Accept: "application/json" } },
+    (payload) => AnalyticsSummarySchema.parse(payload),
+    () => buildOfflineAnalyticsSummary()
+  );
+}
+
+export async function exportOutcomesCsv(): Promise<string> {
+  try {
+    const resp = await fetch("/api/watchman/outcomes/export.csv");
+    if (resp.ok) {
+      return await resp.text();
+    }
+  } catch {
+    // Fall back to local CSV serialization in standalone offline mode.
+  }
+  const cols = [
+    "outcome_id",
+    "recorded_at_utc",
+    "account_id",
+    "proof_id",
+    "symbol",
+    "execution_symbol",
+    "pattern_id",
+    "setup_grade",
+    "predicted_probability",
+    "status",
+    "contracts",
+    "planned_entry_price",
+    "slippage_ticks",
+    "realized_pnl_usd",
+    "realized_r_multiple",
+  ] as const;
+  const header = cols.join(",");
+  const rows = offlineWatchman.outcomes.map((o) =>
+    cols.map((c) => String(o[c] ?? "")).join(",")
+  );
+  return [header, ...rows].join("\n");
 }
 
 

@@ -160,4 +160,36 @@ describe("VerdictWatchman App (Slice 1)", () => {
       );
     });
   });
+
+  it("replays VWAP Reclaim, shows Stage 1 Proof details, logs outcome, and displays Analytics & CSV export", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(document.getElementById("btn-eval-vwap-reclaim") as HTMLButtonElement);
+    await waitFor(() => {
+      expect(document.getElementById("card-state-verdict")).not.toBeNull();
+    });
+    expect(document.getElementById("live-scope-subtitle")?.textContent).toContain("VWAP Reclaim");
+
+    await user.click(document.getElementById("btn-open-proof") as HTMLButtonElement);
+    await waitFor(() => {
+      expect(screen.getByTestId("proof-stage1-section")).toBeInTheDocument();
+    });
+    expect(screen.getByText(/stage2_prompt_sha256:/i)).toBeInTheDocument();
+    await user.click(document.getElementById("btn-close-proof") as HTMLButtonElement);
+
+    await user.click(document.getElementById("btn-log-win") as HTMLButtonElement);
+    await waitFor(() => {
+      expect(document.getElementById("btn-open-history")).toHaveTextContent("History (1)");
+    });
+
+    await user.click(document.getElementById("btn-open-history") as HTMLButtonElement);
+    await waitFor(() => {
+      expect(document.getElementById("analytics-kpi-strip")).not.toBeNull();
+    });
+    expect(document.getElementById("analytics-kpi-strip")?.textContent).toContain("100%");
+    expect(document.getElementById("analytics-kpi-strip")?.textContent).toContain("Brier");
+    expect(document.getElementById("btn-export-csv")).not.toBeNull();
+    await user.click(document.getElementById("btn-export-csv") as HTMLButtonElement);
+  });
 });
