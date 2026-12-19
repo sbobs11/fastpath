@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,7 @@ from typing import Any
 import pytest
 import yaml
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, inspect
 
 from backend.adapters.base import (
     AdapterError,
@@ -248,6 +250,8 @@ def test_deployment_artifacts_and_workflows_valid() -> None:
         _ROOT / "docs" / "DEPLOY_SUPABASE.md",
         _ROOT / ".github" / "workflows" / "ci.yml",
         _ROOT / ".github" / "workflows" / "deploy.yml",
+        _ROOT / "scripts" / "apply_supabase_schema.py",
+        _ROOT / "scripts" / "bootstrap_cloud.sh",
     ]
     for path in expected_files:
         assert path.exists(), f"Missing deployment artifact: {path}"
@@ -258,3 +262,53 @@ def test_deployment_artifacts_and_workflows_valid() -> None:
         )
         assert isinstance(parsed, dict)
         assert "jobs" in parsed
+
+    deploy_wf: Any = yaml.safe_load(
+        (_ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
+    )
+    assert {"verify", "migrate-supabase", "deploy-backend", "deploy-frontend"}.issubset(
+        deploy_wf["jobs"].keys()
+    )
+
+    bootstrap = _ROOT / "scripts" / "bootstrap_cloud.sh"
+    assert subprocess.run(["bash", "-n", str(bootstrap)], check=False).returncode == 0
+    dry_run = subprocess.run(
+        ["bash", str(bootstrap), "--dry-run"],
+        cwd=_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert dry_run.returncode == 0, dry_run.stderr
+    assert "Dry run: parsed" in dry_run.stdout
+
+
+def test_apply_supabase_schema_idempotent_on_sqlite(tmp_path: Path) -> None:
+    from scripts.apply_supabase_schema import apply_schema
+
+    db_url = f"sqlite:///{tmp_path / 'schema_check.db'}"
+    first_count = apply_schema(db_url)
+    second_count = apply_schema(db_url)
+    assert first_count > 0
+    assert second_count == first_count
+
+    engine = create_engine(db_url, future=True)
+    try:
+        tables = set(inspect(engine).get_table_names())
+    finally:
+        engine.dispose()
+
+    expected_tables = {
+        "recommendation_cards",
+        "llm_routes",
+        "custom_strategies",
+        "custom_extensions",
+        "rule_profiles",
+        "accounts",
+        "trade_setups",
+        "tailored_order_plans",
+        "provenance_ledger",
+        "trade_outcomes",
+    }
+    assert expected_tables.issubset(tables)
+
