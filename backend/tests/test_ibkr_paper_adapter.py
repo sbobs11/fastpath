@@ -269,6 +269,15 @@ def test_deployment_artifacts_and_workflows_valid() -> None:
     assert {"verify", "migrate-supabase", "deploy-backend", "deploy-frontend"}.issubset(
         deploy_wf["jobs"].keys()
     )
+    backend_runs = "\n".join(
+        str(step.get("run", "")) for step in deploy_wf["jobs"]["deploy-backend"]["steps"]
+    )
+    frontend_runs = "\n".join(
+        str(step.get("run", "")) for step in deploy_wf["jobs"]["deploy-frontend"]["steps"]
+    )
+    assert "flyctl apps create" in backend_runs
+    assert "flyctl secrets set --stage" in backend_runs
+    assert "wrangler pages project create" in frontend_runs
 
     bootstrap = _ROOT / "scripts" / "bootstrap_cloud.sh"
     assert subprocess.run(["bash", "-n", str(bootstrap)], check=False).returncode == 0

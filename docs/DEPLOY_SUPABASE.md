@@ -50,18 +50,36 @@ This guide connects **Supabase PostgreSQL** (`$0`), **Cloudflare Pages** (`$0`),
 
 ---
 
-## 4. Automated Cloud Deployment (GitHub Actions + One-Command Bootstrap)
+## 4. Automated Cloud Deployment (Zero-CLI GitHub Actions)
 
-Every push to `main` (or manual `workflow_dispatch`) triggers the 4-job pipeline in `.github/workflows/deploy.yml`:
+Every push to `main` (or manual **Run workflow** in the GitHub Actions tab) triggers the self-provisioning 4-job pipeline in `.github/workflows/deploy.yml`:
 
 1. **`verify`** — runs `make verify` and builds the production Vite bundle.
 2. **`migrate-supabase`** — idempotently applies `docs/supabase_schema.sql` via `scripts/apply_supabase_schema.py` when `SUPABASE_DB_URL` is configured.
-3. **`deploy-backend`** — deploys the FastAPI container to **Fly.io** (`flyctl deploy --remote-only`) and smoke-checks `GET /api/health`.
-4. **`deploy-frontend`** — builds the Vite SPA with `VITE_API_BASE_URL` and publishes `frontend/dist` to **Cloudflare Pages**.
+3. **`deploy-backend`** — creates the **Fly.io** app if missing, stages `FASTPATH_DB_URL`, `OPENROUTER_API_KEY`, and `FASTPATH_CORS_ORIGINS`, deploys the FastAPI container (`flyctl deploy --remote-only`), and smoke-checks `GET /api/health`.
+4. **`deploy-frontend`** — creates the **Cloudflare Pages** project if missing, builds the Vite SPA with `VITE_API_BASE_URL`, and publishes `frontend/dist`.
 
-### Option A — One-Command Bootstrap (Recommended)
+### Option A — 100% Browser-Only via GitHub Actions (Recommended, Zero Local CLI)
 
-After creating your free Supabase, Fly.io, Cloudflare, and OpenRouter accounts and authenticating `gh auth login` and `flyctl auth login`, run:
+Add these **5 secrets** (and optional variables) in **GitHub → Repo Settings → Secrets and variables → Actions**:
+
+| GitHub Scope | Name | Required | Purpose |
+| :--- | :--- | :--- | :--- |
+| **Secret** | `SUPABASE_DB_URL` | Yes | Used by `migrate-supabase` and synced to Fly.io as `FASTPATH_DB_URL` |
+| **Secret** | `OPENROUTER_API_KEY` | Yes | Synced to Fly.io secrets for Stage 1/2 AI calls |
+| **Secret** | `FLY_API_TOKEN` | Yes | Fly.io **Personal/Org token** (from Fly dashboard → Tokens) so first-time app creation works |
+| **Secret** | `CLOUDFLARE_API_TOKEN` | Yes | Cloudflare API token with **Pages Edit** permission |
+| **Secret** | `CLOUDFLARE_ACCOUNT_ID` | Yes | Cloudflare account ID |
+| **Variable** | `FLY_APP_NAME` | Optional | Fly.io app name (default: `fastpath-api`) |
+| **Variable** | `CLOUDFLARE_PAGES_PROJECT` | Optional | Cloudflare Pages project name (default: `fastpath`) |
+| **Variable** | `VITE_API_BASE_URL` | Optional | Public Fly.io API origin (default: `https://<FLY_APP_NAME>.fly.dev`) |
+| **Variable** | `FASTPATH_CORS_ORIGINS` | Optional | Allowed browser origins (default: `https://<CLOUDFLARE_PAGES_PROJECT>.pages.dev`) |
+
+Once saved, merge to `main` (or click **Actions → Deploy → Run workflow**). No local CLI installs or commands are required for cloud deployment. *(Local PC setup is only needed when connecting live IBKR Paper TWS/Gateway on `127.0.0.1:7497`.)*
+
+### Option B — One-Command Local Bootstrap CLI
+
+If you prefer running setup from a terminal with `gh auth login` and `flyctl auth login`:
 
 ```bash
 # Preview actions safely without calling cloud APIs:
@@ -71,21 +89,7 @@ After creating your free Supabase, Fly.io, Cloudflare, and OpenRouter accounts a
 ./scripts/bootstrap_cloud.sh --trigger-deploy
 ```
 
-The script prompts silently for secrets (nothing is echoed or written to disk) and configures:
-
-| GitHub Scope | Name | Purpose |
-| :--- | :--- | :--- |
-| **Secret** | `SUPABASE_DB_URL` | Used by `migrate-supabase` to apply `docs/supabase_schema.sql` |
-| **Secret** | `FLY_API_TOKEN` | Scoped deploy token for Fly.io backend container |
-| **Secret** | `CLOUDFLARE_API_TOKEN` | Cloudflare API token with **Pages Edit** permission |
-| **Secret** | `CLOUDFLARE_ACCOUNT_ID` | Cloudflare account ID |
-| **Variable** | `VITE_API_BASE_URL` | Public Fly.io API origin (e.g., `https://fastpath-api.fly.dev`) |
-| **Variable** | `FLY_APP_NAME` | Fly.io app name (default: `fastpath-api`) |
-| **Variable** | `CLOUDFLARE_PAGES_PROJECT` | Cloudflare Pages project name (default: `fastpath`) |
-
-*(Note: `OPENROUTER_API_KEY`, `FASTPATH_DB_URL`, and `FASTPATH_CORS_ORIGINS` are staged directly inside Fly.io secrets so runtime keys never sit in GitHub Actions.)*
-
-### Option B — Manual Fallback
+### Option C — Manual Fallback
 
 #### Supabase Schema
 ```bash
