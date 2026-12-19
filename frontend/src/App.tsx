@@ -7,6 +7,7 @@ import {
   ApiDataSource,
   IBKRStatusResponse,
   WatchmanFixtureId,
+  deleteWatchmanAccount,
   evaluateBarClose,
   exportOutcomesCsv,
   fetchAnalyticsSummary,
@@ -16,8 +17,11 @@ import {
   fetchWatchmanState,
   importRuleProfileYaml,
   recordTradeOutcome,
+  seedDemoPortfolio,
   stageIbkrPaperPlan,
   updateActiveAccount,
+  updateRoutingPolicy,
+  upsertWatchmanAccount,
 } from "./lib/apiClient";
 import {
   AccountStage,
@@ -26,11 +30,13 @@ import {
   ClassicPatternId,
   FuturesRootSymbol,
   OHLCVBar,
+  PortfolioRoutingPolicy,
   ProvenanceRecord,
   RuleProfile,
   SetupEvaluationEnvelope,
   SetupGrade,
   SetupTimeframe,
+  TailoredOrderPlan,
   TradeOutcome,
 } from "./types/contracts";
 
@@ -126,6 +132,12 @@ export function App() {
   const [proofError, setProofError] = useState<string | null>(null);
   const [ibkrStatus, setIbkrStatus] = useState<IBKRStatusResponse | null>(null);
   const [ibkrStageMessage, setIbkrStageMessage] = useState<string | null>(null);
+  const [accounts, setAccounts] = useState<AccountState[]>([FALLBACK_ACCOUNT]);
+  const [routingPolicy, setRoutingPolicy] = useState<PortfolioRoutingPolicy>({
+    mode: "single_active",
+    max_correlated_accounts_per_setup: 1,
+    enable_rotation_queue: false,
+  });
 
   const refreshOutcomesAndAnalytics = async () => {
     const [outRes, anaRes] = await Promise.all([
@@ -150,6 +162,14 @@ export function App() {
         setRuleProfiles(stateRes.data.rule_profiles);
       }
       setActiveAccount(stateRes.data.active_account);
+      if (stateRes.data.accounts && stateRes.data.accounts.length > 0) {
+        setAccounts(stateRes.data.accounts);
+      } else {
+        setAccounts([stateRes.data.active_account]);
+      }
+      if (stateRes.data.routing_policy) {
+        setRoutingPolicy(stateRes.data.routing_policy);
+      }
       setDataSource(stateRes.source);
       setOutcomes(outRes.data);
       setAnalytics(anaRes.data);
@@ -171,8 +191,18 @@ export function App() {
 
   const persistAccount = async (next: AccountState) => {
     setActiveAccount(next);
+    setAccounts((prev) => {
+      const idx = prev.findIndex((a) => a.account_id === next.account_id);
+      if (idx >= 0) return prev.map((a) => (a.account_id === next.account_id ? next : a));
+      return [...prev, next];
+    });
     const res = await updateActiveAccount(next);
     setActiveAccount(res.data);
+    setAccounts((prev) => {
+      const idx = prev.findIndex((a) => a.account_id === res.data.account_id);
+      if (idx >= 0) return prev.map((a) => (a.account_id === res.data.account_id ? res.data : a));
+      return [...prev, res.data];
+    });
     setDataSource(res.source);
     return res.data;
   };
@@ -195,6 +225,8 @@ export function App() {
               fixtureId === "nq_5m_wide_atr_downshift"
             ? "orb_15m"
             : patternId;
+    const useMultiAccount =
+      !accountOverride && routingPolicy.mode === "multi_account_tailored";
     try {
       const res = await evaluateBarClose({
         symbol: reqSymbol,
@@ -204,7 +236,9 @@ export function App() {
         slack_enabled: slackEnabled,
         fixture_id: fixtureId,
         slice_len: 8,
-        account_state: accountOverride ?? activeAccount,
+        ...(useMultiAccount
+          ? { routing_policy: routingPolicy }
+          : { account_state: accountOverride ?? activeAccount }),
       });
       setDataSource(res.source);
       setHeartbeat(res.data.heartbeat_message);
@@ -214,6 +248,13 @@ export function App() {
         setEnvelope(res.data.envelope);
         setAlertTimeEt("10:05 ET");
         setSymbol(reqSymbol);
+        if (useMultiAccount || routingPolicy.enable_rotation_queue) {
+          const stateRes = await fetchWatchmanState();
+          if (stateRes.data.accounts && stateRes.data.accounts.length > 0) {
+            setAccounts(stateRes.data.accounts);
+          }
+          setActiveAccount(stateRes.data.active_account);
+        }
         if (
           pushEnabled &&
           res.data.alert_dispatched &&
@@ -311,9 +352,17 @@ export function App() {
     }
   };
 
-  const handleLogOutcome = async (kind: "WIN" | "LOSS" | "SKIP") => {
-    const plan = envelope?.account_plans[0];
+  const handleLogOutcome = async (
+    kind: "WIN" | "LOSS" | "SKIP",
+    planOverride?: TailoredOrderPlan
+  ) => {
+    const plan = planOverride ?? envelope?.account_plans[0];
     if (!plan || !envelope) return;
+    const targetAccount =
+      accounts.find((a) => a.account_id === plan.account_id) ?? activeAccount;
+    const targetProfile =
+      ruleProfiles.find((p) => p.profile_id === targetAccount.rule_profile_id) ??
+      activeProfile;
     const delta =
       kind === "WIN"
         ? plan.projected_reward_usd
@@ -332,7 +381,7 @@ export function App() {
           : "Skipped";
 
     const outRes = await recordTradeOutcome({
-      account_id: activeAccount.account_id,
+      account_id: targetAccount.account_id,
       setup_id: envelope.setup.setup_id,
       plan_id: plan.plan_id,
       proof_id: envelope.setup.proof_id,
@@ -359,31 +408,45 @@ export function App() {
     });
     setDataSource(outRes.source);
 
-    const nextDaily = Math.round((activeAccount.realized_daily_pnl_usd + delta) * 100) / 100;
+    const nextDaily = Math.round((targetAccount.realized_daily_pnl_usd + delta) * 100) / 100;
     const nextBalance = Math.max(
       1,
-      Math.round((activeAccount.current_balance_usd + delta) * 100) / 100
+      Math.round((targetAccount.current_balance_usd + delta) * 100) / 100
     );
-    const nextHwm = Math.max(activeAccount.high_water_mark_usd, nextBalance);
-    const rawFloor = nextHwm - (activeProfile.max_trailing_drawdown_usd ?? 2000);
+    const nextHwm = Math.max(targetAccount.high_water_mark_usd, nextBalance);
+    const rawFloor = nextHwm - (targetProfile.max_trailing_drawdown_usd ?? 2000);
     const next: AccountState = {
-      ...activeAccount,
+      ...targetAccount,
       current_balance_usd: nextBalance,
       high_water_mark_usd: nextHwm,
       realized_daily_pnl_usd: nextDaily,
-      remaining_daily_loss_usd: Math.round(activeProfile.max_daily_loss_usd + nextDaily),
+      remaining_daily_loss_usd: Math.round(targetProfile.max_daily_loss_usd + nextDaily),
       distance_to_drawdown_floor_usd: Math.round(nextBalance - rawFloor),
-      trades_taken_today: activeAccount.trades_taken_today + (kind === "SKIP" ? 0 : 1),
+      trades_taken_today: targetAccount.trades_taken_today + (kind === "SKIP" ? 0 : 1),
     };
     if (outRes.source === "offline") {
-      await persistAccount(next);
+      if (targetAccount.account_id === activeAccount.account_id) {
+        await persistAccount(next);
+      } else {
+        const upRes = await upsertWatchmanAccount(next);
+        setAccounts((prev) =>
+          prev.map((a) => (a.account_id === upRes.data.account_id ? upRes.data : a))
+        );
+      }
     } else {
       const stateRes = await fetchWatchmanState();
       setActiveAccount(stateRes.data.active_account);
+      if (stateRes.data.accounts && stateRes.data.accounts.length > 0) {
+        setAccounts(stateRes.data.accounts);
+      }
     }
     await refreshOutcomesAndAnalytics();
-    setEnvelope(null);
-    setHeartbeat(`Outcome logged (${label}) — back on watch.`);
+    if (envelope.account_plans.length <= 1) {
+      setEnvelope(null);
+      setHeartbeat(`Outcome logged (${label}) — back on watch.`);
+    } else {
+      setHeartbeat(`Outcome logged for ${plan.account_label} (${label}).`);
+    }
   };
 
   const handleExportCsv = async () => {
@@ -402,8 +465,8 @@ export function App() {
     URL.revokeObjectURL(url);
   };
 
-  const handleStageIbkr = async () => {
-    const plan = envelope?.account_plans[0];
+  const handleStageIbkr = async (planOverride?: TailoredOrderPlan) => {
+    const plan = planOverride ?? envelope?.account_plans[0];
     if (!plan || !envelope) return;
     try {
       const draft = await stageIbkrPaperPlan({
@@ -411,10 +474,62 @@ export function App() {
         direction: envelope.setup.direction,
         front_month_code: envelope.setup.front_month_code ?? null,
       });
-      setIbkrStageMessage(`Staged untransmitted (${draft.draft_id})`);
+      setIbkrStageMessage(
+        envelope.account_plans.length > 1
+          ? `Staged untransmitted (${plan.account_label}: ${draft.draft_id})`
+          : `Staged untransmitted (${draft.draft_id})`
+      );
     } catch (err) {
       setIbkrStageMessage(err instanceof Error ? err.message : "Staging failed");
     }
+  };
+
+  const handleUpsertAccount = async (account: AccountState) => {
+    const res = await upsertWatchmanAccount(account);
+    setDataSource(res.source);
+    setAccounts((prev) => {
+      const exists = prev.some((a) => a.account_id === res.data.account_id);
+      return exists
+        ? prev.map((a) => (a.account_id === res.data.account_id ? res.data : a))
+        : [...prev, res.data];
+    });
+    if (res.data.account_id === activeAccount.account_id) {
+      setActiveAccount(res.data);
+    }
+  };
+
+  const handleDeleteAccount = async (accountId: string) => {
+    const res = await deleteWatchmanAccount(accountId);
+    setDataSource(res.source);
+    setAccounts((prev) => {
+      if (prev.length <= 1) return prev;
+      const next = prev.filter((a) => a.account_id !== accountId);
+      if (activeAccount.account_id === accountId && next[0]) {
+        setActiveAccount(next[0]);
+      }
+      return next;
+    });
+  };
+
+  const handleSeedDemoPortfolio = async () => {
+    const res = await seedDemoPortfolio();
+    setDataSource(res.source);
+    if (res.data.rule_profiles.length > 0) {
+      setRuleProfiles(res.data.rule_profiles);
+    }
+    setActiveAccount(res.data.active_account);
+    if (res.data.accounts && res.data.accounts.length > 0) {
+      setAccounts(res.data.accounts);
+    }
+    if (res.data.routing_policy) {
+      setRoutingPolicy(res.data.routing_policy);
+    }
+  };
+
+  const handleUpdateRoutingPolicy = async (policy: PortfolioRoutingPolicy) => {
+    const res = await updateRoutingPolicy(policy);
+    setDataSource(res.source);
+    setRoutingPolicy(res.data);
   };
 
   const remainingDaily = Math.round(
@@ -424,6 +539,9 @@ export function App() {
   const shortProfileName = activeProfile.display_name
     .replace(" Combine", "")
     .replace(" (V1 Learning)", "");
+  const enabledAccountsCount = accounts.filter((a) => a.enabled_for_scanning).length;
+  const isMultiAccountHeader =
+    routingPolicy.mode === "multi_account_tailored" && enabledAccountsCount >= 2;
 
   return (
     <div className="min-h-screen bg-[#06090f] text-slate-100">
@@ -452,10 +570,16 @@ export function App() {
               onClick={() => setActiveTab("config")}
               className="max-w-[290px] truncate rounded-full border border-slate-700 bg-slate-900 px-3 py-1 font-mono text-xs text-slate-300 tabular-nums hover:border-emerald-500 hover:text-slate-100"
             >
-              {shortProfileName} ·{" "}
-              {remainingDaily <= 0
-                ? "Limit reached"
-                : fmtPillMoney(remainingDaily, showCad, activeAccount.fx_usd_to_cad_display)}
+              {isMultiAccountHeader ? (
+                `Portfolio · ${enabledAccountsCount} accounts`
+              ) : (
+                <>
+                  {shortProfileName} ·{" "}
+                  {remainingDaily <= 0
+                    ? "Limit reached"
+                    : fmtPillMoney(remainingDaily, showCad, activeAccount.fx_usd_to_cad_display)}
+                </>
+              )}
             </button>
           </div>
 
@@ -545,11 +669,11 @@ export function App() {
               setIbkrStageMessage(null);
               void handleEvaluateFixture(fid);
             }}
-            onLogOutcome={(kind) => {
+            onLogOutcome={(kind, planOverride) => {
               setIbkrStageMessage(null);
-              void handleLogOutcome(kind);
+              void handleLogOutcome(kind, planOverride);
             }}
-            onStageIbkr={() => void handleStageIbkr()}
+            onStageIbkr={(planOverride) => void handleStageIbkr(planOverride)}
           />
         ) : (
           <ConfigureView
@@ -565,6 +689,8 @@ export function App() {
             activeProfile={activeProfile}
             yamlStatus={yamlStatus}
             ibkrStatus={ibkrStatus}
+            accounts={accounts}
+            routingPolicy={routingPolicy}
             onChangeSymbol={setSymbol}
             onChangeTimeframe={setTimeframe}
             onChangePattern={setPatternId}
@@ -582,6 +708,10 @@ export function App() {
             onChangeAccountStage={(stage) => void handleChangeAccountStage(stage)}
             onUpdateAccountNumbers={(patch) => void handleUpdateAccountNumbers(patch)}
             onImportYaml={handleImportYaml}
+            onUpsertAccount={handleUpsertAccount}
+            onDeleteAccount={handleDeleteAccount}
+            onSeedDemoPortfolio={handleSeedDemoPortfolio}
+            onUpdateRoutingPolicy={handleUpdateRoutingPolicy}
           />
         )}
       </main>

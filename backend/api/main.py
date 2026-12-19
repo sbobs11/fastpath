@@ -35,6 +35,7 @@ from backend.core.schemas import (
     AccountState,
     ExtensionManifest,
     LLMRouteConfig,
+    PortfolioRoutingPolicy,
     RuleProfile,
     StrategyDefinition,
 )
@@ -237,6 +238,11 @@ def create_app(
         rule_profiles=rule_profiles,
         active_account_id=active_account_id,
         notification_dispatcher=notification_dispatcher,
+        routing_policy=PortfolioRoutingPolicy(
+            mode="single_active",
+            max_correlated_accounts_per_setup=1,
+            enable_rotation_queue=False,
+        ),
     )
 
     extra_cors = [

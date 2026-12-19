@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { MultiAccountMatrix } from "./MultiAccountMatrix";
 import { IBKRStatusResponse, WatchmanFixtureId } from "../lib/apiClient";
 import {
   AccountState,
@@ -9,6 +10,7 @@ import {
   SetupEvaluationEnvelope,
   SetupGrade,
   SetupTimeframe,
+  TailoredOrderPlan,
 } from "../types/contracts";
 
 interface LiveWatchViewProps {
@@ -36,8 +38,8 @@ interface LiveWatchViewProps {
   onOpenProof: (proofId: string) => void;
   onOpenConfig: () => void;
   onEvaluateFixture: (fixtureId: WatchmanFixtureId) => void;
-  onLogOutcome: (kind: "WIN" | "LOSS" | "SKIP") => void;
-  onStageIbkr?: () => void;
+  onLogOutcome: (kind: "WIN" | "LOSS" | "SKIP", planOverride?: TailoredOrderPlan) => void;
+  onStageIbkr?: (planOverride?: TailoredOrderPlan) => void;
 }
 
 function getEtClockParts(): { h: number; m: number; s: number; text: string } {
@@ -427,6 +429,19 @@ export function LiveWatchView({
             Review Account Rules in Configure
           </button>
         </section>
+      ) : envelope && setup && envelope.account_plans.length > 1 ? (
+        <MultiAccountMatrix
+          envelope={envelope}
+          alertTimeEt={alertTimeEt}
+          timeframe={timeframe}
+          showCad={showCad}
+          fxRate={fx}
+          ibkrStatus={ibkrStatus}
+          onBackToWatch={onBackToWatch}
+          onOpenProof={onOpenProof}
+          onLogOutcome={(kind, planOverride) => onLogOutcome(kind, planOverride)}
+          onStageIbkr={onStageIbkr ? (planOverride) => onStageIbkr(planOverride) : undefined}
+        />
       ) : envelope && setup && plan ? (
         <article
           id="card-state-verdict"
@@ -553,7 +568,7 @@ export function LiveWatchView({
                   id="btn-stage-ibkr"
                   type="button"
                   disabled={!actionable}
-                  onClick={onStageIbkr}
+                  onClick={() => onStageIbkr()}
                   className="rounded-lg border border-sky-500/70 bg-sky-500/15 px-3 py-2 text-xs font-medium text-sky-200 hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   {ibkrStageMessage ?? "Stage to IBKR Paper"}

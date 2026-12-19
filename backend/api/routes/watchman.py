@@ -20,7 +20,11 @@ from backend.adapters.base import (
 )
 from backend.adapters.ibkr_paper import mask_account_id
 from backend.api.routes import AppContainer, get_container
-from backend.core.account_evaluator import RuleProfileSanitizationError, parse_rule_profile_yaml
+from backend.core.account_evaluator import (
+    RuleProfileSanitizationError,
+    advance_rotation_timestamps,
+    parse_rule_profile_yaml,
+)
 from backend.core.analytics import compute_analytics_summary, outcomes_to_csv
 from backend.core.schemas import (
     AccountState,
@@ -74,6 +78,8 @@ class WatchmanStateResponse(BaseModel):
     rule_profiles: list[RuleProfile]
     active_account: AccountState
     available_fixtures: list[str]
+    accounts: list[AccountState] = Field(default_factory=list)
+    routing_policy: PortfolioRoutingPolicy = Field(default_factory=PortfolioRoutingPolicy)
 
 
 class RuleProfileImportRequest(BaseModel):
@@ -100,6 +106,7 @@ class EvaluateCloseRequest(BaseModel):
     bars: list[OHLCVBar] | None = None
     clock_utc: datetime | None = None
     account_state: AccountState | None = None
+    routing_policy: PortfolioRoutingPolicy | None = None
 
 
 class EvaluateCloseResponse(BaseModel):
@@ -222,15 +229,28 @@ def _load_fixture_bars(
     return bars, symbol
 
 
+def _load_all_accounts(container: AppContainer) -> list[AccountState]:
+    with container.session_factory() as session:
+        rows = session.scalars(
+            select(AccountStateRow).order_by(
+                AccountStateRow.priority_rank, AccountStateRow.account_id
+            )
+        ).all()
+    return [AccountState.model_validate_json(row.payload_json) for row in rows]
+
+
 @router.get("/watchman/state", response_model=WatchmanStateResponse)
 def get_watchman_state(container: ContainerDep) -> WatchmanStateResponse:
-    """Return all available RuleProfiles, active AccountState, and replay fixtures."""
+    """Return all available RuleProfiles, accounts, routing policy, and replay fixtures."""
     profiles = sorted(container.rule_profiles.values(), key=lambda p: p.profile_id)
     active = _load_active_account(container)
+    accounts = _load_all_accounts(container)
     return WatchmanStateResponse(
         rule_profiles=profiles,
         active_account=active,
         available_fixtures=sorted(_ALLOWED_FIXTURE_IDS),
+        accounts=accounts,
+        routing_policy=container.routing_policy,
     )
 
 
@@ -314,6 +334,7 @@ def _evaluate_and_persist_bars(
     slack_enabled: bool,
     clock_utc: datetime | None,
     account_override: AccountState | None,
+    routing_policy_override: PortfolioRoutingPolicy | None = None,
 ) -> EvaluateCloseResponse:
     resolved_clock = clock_utc or bars[-1].timestamp_utc
     setup, provenance = container.setup_engine.evaluate_bar_close(
@@ -325,29 +346,59 @@ def _evaluate_and_persist_bars(
         min_rvol=min_rvol,
     )
 
-    account = account_override or _load_active_account(container)
-    profile = container.rule_profiles.get(account.rule_profile_id)
-    if profile is None:
+    active_policy = routing_policy_override or container.routing_policy
+    active_account = account_override or _load_active_account(container)
+    active_profile = container.rule_profiles.get(active_account.rule_profile_id)
+    if active_profile is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Unknown rule_profile_id '{account.rule_profile_id}'.",
+            detail=f"Unknown rule_profile_id '{active_account.rule_profile_id}'.",
         )
+
+    eval_pairs: list[tuple[RuleProfile, AccountState]]
+    if account_override is None and active_policy.mode == "multi_account_tailored":
+        enabled_accounts = [
+            acc for acc in _load_all_accounts(container) if acc.enabled_for_scanning
+        ]
+        eval_pairs = [
+            (container.rule_profiles[acc.rule_profile_id], acc)
+            for acc in enabled_accounts
+            if acc.rule_profile_id in container.rule_profiles
+        ]
+        if not eval_pairs:
+            eval_pairs = [(active_profile, active_account)]
+    else:
+        eval_pairs = [(active_profile, active_account)]
+
+    effective_policy = (
+        active_policy
+        if len(eval_pairs) > 1 or active_policy.mode == "multi_account_tailored"
+        else PortfolioRoutingPolicy(
+            mode="single_active",
+            max_correlated_accounts_per_setup=1,
+            enable_rotation_queue=False,
+        )
+    )
 
     envelope: SetupEvaluationEnvelope | None = None
     alert_dispatched = False
     alert_preview: str | None = None
+    rotated_accounts: list[AccountState] = []
     if setup is not None:
         envelope, traces = container.account_evaluator.evaluate_portfolio(
             setup=setup,
-            accounts=[(profile, account)],
-            routing_policy=PortfolioRoutingPolicy(
-                mode="single_active",
-                max_correlated_accounts_per_setup=1,
-                enable_rotation_queue=False,
-            ),
+            accounts=eval_pairs,
+            routing_policy=effective_policy,
             clock_utc=clock_utc,
         )
         provenance = provenance.model_copy(update={"account_evaluation_traces": traces})
+        if (
+            effective_policy.mode == "multi_account_tailored"
+            and effective_policy.enable_rotation_queue
+        ):
+            rotated_accounts = advance_rotation_timestamps(
+                [acc for _prof, acc in eval_pairs], envelope
+            )
         dispatch_result = container.notification_dispatcher.dispatch(
             envelope,
             NotificationPolicy(
@@ -360,6 +411,7 @@ def _evaluate_and_persist_bars(
         alert_dispatched = dispatch_result.qualified
         alert_preview = dispatch_result.preview_text
 
+    now = datetime.now(UTC)
     with container.session_factory() as session:
         session.merge(
             ProvenanceRow(
@@ -395,6 +447,18 @@ def _evaluate_and_persist_bars(
                         payload_json=plan.model_dump_json(),
                     )
                 )
+            for updated_acc in rotated_accounts:
+                session.merge(
+                    AccountStateRow(
+                        account_id=updated_acc.account_id,
+                        rule_profile_id=updated_acc.rule_profile_id,
+                        account_stage=updated_acc.account_stage,
+                        enabled_for_scanning=updated_acc.enabled_for_scanning,
+                        priority_rank=updated_acc.priority_rank,
+                        updated_at_utc=now,
+                        payload_json=updated_acc.model_dump_json(),
+                    )
+                )
         session.commit()
 
     heartbeat_message = setup.thesis_summary if setup is not None else provenance.stage0_trace
@@ -414,7 +478,7 @@ def evaluate_bar_close(
     payload: EvaluateCloseRequest,
     container: ContainerDep,
 ) -> EvaluateCloseResponse:
-    """Evaluate a closed intraday bar once via SetupEngine and tailor for the active account."""
+    """Evaluate a closed intraday bar once via SetupEngine and tailor for 1..N accounts."""
     if payload.bars is not None and len(payload.bars) > 0:
         bars = payload.bars
         symbol = payload.symbol
@@ -438,6 +502,7 @@ def evaluate_bar_close(
         slack_enabled=payload.slack_enabled,
         clock_utc=payload.clock_utc,
         account_override=payload.account_state,
+        routing_policy_override=payload.routing_policy,
     )
 
 
@@ -649,3 +714,169 @@ def poll_ibkr_paper_close(
         clock_utc=bars[-1].timestamp_utc,
         account_override=None,
     )
+
+
+@router.get("/watchman/accounts", response_model=list[AccountState])
+def list_watchman_accounts(container: ContainerDep) -> list[AccountState]:
+    """List all configured accounts ordered by priority_rank and account_id."""
+    return _load_all_accounts(container)
+
+
+@router.post("/watchman/accounts", response_model=AccountState)
+def upsert_watchman_account(
+    payload: AccountState,
+    container: ContainerDep,
+) -> AccountState:
+    """Validate and create or update a portfolio AccountState row."""
+    if payload.rule_profile_id not in container.rule_profiles:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Unknown rule_profile_id '{payload.rule_profile_id}'.",
+        )
+    now = datetime.now(UTC)
+    with container.session_factory() as session:
+        session.merge(
+            AccountStateRow(
+                account_id=payload.account_id,
+                rule_profile_id=payload.rule_profile_id,
+                account_stage=payload.account_stage,
+                enabled_for_scanning=payload.enabled_for_scanning,
+                priority_rank=payload.priority_rank,
+                updated_at_utc=now,
+                payload_json=payload.model_dump_json(),
+            )
+        )
+        session.commit()
+    return payload
+
+
+@router.delete("/watchman/accounts/{account_id}")
+def delete_watchman_account(account_id: str, container: ContainerDep) -> dict[str, str]:
+    """Delete an account from the portfolio (refusing to drop the last remaining account)."""
+    with container.session_factory() as session:
+        rows = session.scalars(
+            select(AccountStateRow).order_by(
+                AccountStateRow.priority_rank, AccountStateRow.account_id
+            )
+        ).all()
+        target = next((r for r in rows if r.account_id == account_id), None)
+        if target is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Account '{account_id}' not found.",
+            )
+        if len(rows) <= 1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot delete the last remaining account.",
+            )
+        session.delete(target)
+        session.commit()
+        if container.active_account_id == account_id:
+            remaining = [r for r in rows if r.account_id != account_id]
+            container.active_account_id = remaining[0].account_id
+    return {"deleted": account_id}
+
+
+@router.post("/watchman/accounts/seed-demo-portfolio", response_model=WatchmanStateResponse)
+def seed_demo_portfolio(container: ContainerDep) -> WatchmanStateResponse:
+    """Seed a 4-account diverse Phase 2 prop portfolio and enable multi_account_tailored mode."""
+    now = datetime.now(UTC)
+    demo_accounts = [
+        AccountState(
+            account_id="acc-topstep-fresh",
+            label="Topstep 50K Fresh",
+            rule_profile_id="prop_topstep_50k",
+            account_stage="EVAL_FRESH",
+            enabled_for_scanning=True,
+            priority_rank=1,
+            current_balance_usd=50400.0,
+            high_water_mark_usd=50800.0,
+            realized_daily_pnl_usd=0.0,
+            distance_to_drawdown_floor_usd=1600.0,
+            remaining_daily_loss_usd=1000.0,
+            remaining_to_target_usd=2600.0,
+        ),
+        AccountState(
+            account_id="acc-topstep-near",
+            label="Topstep 50K Near Target",
+            rule_profile_id="prop_topstep_50k",
+            account_stage="EVAL_NEAR_TARGET",
+            enabled_for_scanning=True,
+            priority_rank=2,
+            current_balance_usd=52600.0,
+            high_water_mark_usd=52600.0,
+            realized_daily_pnl_usd=250.0,
+            distance_to_drawdown_floor_usd=2000.0,
+            remaining_daily_loss_usd=1250.0,
+            remaining_to_target_usd=400.0,
+        ),
+        AccountState(
+            account_id="acc-bulenox-floor",
+            label="Bulenox 50K Funded Shield",
+            rule_profile_id="prop_bulenox_50k",
+            account_stage="FUNDED_NEAR_FLOOR",
+            enabled_for_scanning=True,
+            priority_rank=3,
+            current_balance_usd=48500.0,
+            high_water_mark_usd=50000.0,
+            realized_daily_pnl_usd=-100.0,
+            distance_to_drawdown_floor_usd=1000.0,
+            remaining_daily_loss_usd=900.0,
+        ),
+        AccountState(
+            account_id="acc-mffu-payout",
+            label="MFFU 50K Payout Ready",
+            rule_profile_id="prop_mffu_50k",
+            account_stage="FUNDED_PAYOUT_READY",
+            enabled_for_scanning=True,
+            priority_rank=4,
+            current_balance_usd=53800.0,
+            high_water_mark_usd=53800.0,
+            realized_daily_pnl_usd=0.0,
+            distance_to_drawdown_floor_usd=3700.0,
+            remaining_daily_loss_usd=1200.0,
+        ),
+    ]
+    with container.session_factory() as session:
+        existing = session.scalars(select(AccountStateRow)).all()
+        for row in existing:
+            session.delete(row)
+        for acc in demo_accounts:
+            session.add(
+                AccountStateRow(
+                    account_id=acc.account_id,
+                    rule_profile_id=acc.rule_profile_id,
+                    account_stage=acc.account_stage,
+                    enabled_for_scanning=acc.enabled_for_scanning,
+                    priority_rank=acc.priority_rank,
+                    updated_at_utc=now,
+                    payload_json=acc.model_dump_json(),
+                )
+            )
+        session.commit()
+
+    container.active_account_id = "acc-topstep-fresh"
+    container.routing_policy = PortfolioRoutingPolicy(
+        mode="multi_account_tailored",
+        max_correlated_accounts_per_setup=2,
+        max_portfolio_dollar_risk_usd=350.0,
+        enable_rotation_queue=True,
+    )
+    return get_watchman_state(container)
+
+
+@router.get("/watchman/routing-policy", response_model=PortfolioRoutingPolicy)
+def get_routing_policy(container: ContainerDep) -> PortfolioRoutingPolicy:
+    """Return the active PortfolioRoutingPolicy."""
+    return container.routing_policy
+
+
+@router.put("/watchman/routing-policy", response_model=PortfolioRoutingPolicy)
+def update_routing_policy(
+    payload: PortfolioRoutingPolicy,
+    container: ContainerDep,
+) -> PortfolioRoutingPolicy:
+    """Update the active PortfolioRoutingPolicy for single vs. multi-account routing."""
+    container.routing_policy = payload
+    return payload

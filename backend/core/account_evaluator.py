@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from datetime import datetime, time
+from datetime import UTC, datetime, time
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -198,11 +198,24 @@ class AccountEvaluator:
             max_correlated_accounts_per_setup=1,
             enable_rotation_queue=False,
         )
-        ordered = (
-            sorted(accounts, key=lambda pair: (pair[1].priority_rank, pair[1].account_id))
-            if policy.mode == "multi_account_tailored"
-            else list(accounts)
-        )
+        if policy.mode == "multi_account_tailored":
+            if policy.enable_rotation_queue:
+                epoch_min = datetime.min.replace(tzinfo=UTC)
+                ordered = sorted(
+                    accounts,
+                    key=lambda pair: (
+                        0 if pair[1].last_routed_setup_at_utc is None else 1,
+                        pair[1].last_routed_setup_at_utc or epoch_min,
+                        pair[1].priority_rank,
+                        pair[1].account_id,
+                    ),
+                )
+            else:
+                ordered = sorted(
+                    accounts, key=lambda pair: (pair[1].priority_rank, pair[1].account_id)
+                )
+        else:
+            ordered = list(accounts)
 
         plans: list[TailoredOrderPlan] = []
         traces: list[str] = []
@@ -244,36 +257,44 @@ class AccountEvaluator:
             )
 
             # Enforce multi-account correlated-risk & rotation queue caps
-            if (
-                policy.mode == "multi_account_tailored"
-                and plan.recommended_contracts >= 1
-                and (
-                    actionable_count >= policy.max_correlated_accounts_per_setup
-                    or (
-                        policy.max_portfolio_dollar_risk_usd is not None
-                        and cumulative_risk_usd + plan.dollar_risk_usd
-                        > policy.max_portfolio_dollar_risk_usd
+            if policy.mode == "multi_account_tailored" and plan.recommended_contracts >= 1:
+                hit_count_cap = actionable_count >= policy.max_correlated_accounts_per_setup
+                hit_dollar_cap = (
+                    policy.max_portfolio_dollar_risk_usd is not None
+                    and cumulative_risk_usd + plan.dollar_risk_usd
+                    > policy.max_portfolio_dollar_risk_usd
+                )
+                if hit_count_cap or hit_dollar_cap:
+                    if hit_dollar_cap and not hit_count_cap:
+                        queue_reason = (
+                            f"Queued under portfolio dollar risk cap "
+                            f"(${cumulative_risk_usd + plan.dollar_risk_usd:.2f} > "
+                            f"${policy.max_portfolio_dollar_risk_usd:.2f})."
+                        )
+                        warning_msg = (
+                            f"{account.label}: deferred by portfolio dollar risk cap "
+                            f"({setup.symbol})."
+                        )
+                    else:
+                        queue_reason = (
+                            f"Queued under anti-correlation cap "
+                            f"({actionable_count}/{policy.max_correlated_accounts_per_setup} "
+                            f"accounts filled on this {setup.symbol} setup)."
+                        )
+                        warning_msg = (
+                            f"{account.label}: deferred by correlated-risk cap ({setup.symbol})."
+                        )
+                    plan = _non_actionable_plan(
+                        setup=setup,
+                        account=account,
+                        decision="QUEUED_ROTATION_GUARD",
+                        suitability_score=round(min(0.75, plan.suitability_score), 2),
+                        remaining_daily=remaining_daily,
+                        remaining_dd=remaining_dd,
+                        rationale=queue_reason,
+                        applied_r=plan.applied_r_multiple,
                     )
-                )
-            ):
-                queue_reason = (
-                    f"Queued under anti-correlation cap "
-                    f"({actionable_count}/{policy.max_correlated_accounts_per_setup} "
-                    f"accounts filled on this {setup.symbol} setup)."
-                )
-                plan = _non_actionable_plan(
-                    setup=setup,
-                    account=account,
-                    decision="QUEUED_ROTATION_GUARD",
-                    suitability_score=round(min(0.75, plan.suitability_score), 2),
-                    remaining_daily=remaining_daily,
-                    remaining_dd=remaining_dd,
-                    rationale=queue_reason,
-                    applied_r=plan.applied_r_multiple,
-                )
-                portfolio_warnings.append(
-                    f"{account.label}: deferred by correlated-risk cap ({setup.symbol})."
-                )
+                    portfolio_warnings.append(warning_msg)
 
             if plan.recommended_contracts >= 1:
                 actionable_count += 1
@@ -439,6 +460,15 @@ class AccountEvaluator:
             stage_notes.append(
                 "FUNDED_NEAR_FLOOR: strict minimum sizing shield protecting account lifespan."
             )
+        elif account.account_stage == "FUNDED_BUILDING_BUFFER":
+            base_budget = round(base_budget * 0.75, 2)
+            applied_r = 1.75
+            decision = "EXECUTE_MANUAL"
+            suitability = 0.85
+            stage_notes.append(
+                "FUNDED_BUILDING_BUFFER: balanced 0.75x risk & 1.75R target "
+                "building payout cushion."
+            )
 
         # 3. Sizing & Automatic Mini -> Micro Downshift
         max_micro, max_mini = _effective_contract_caps(profile, account.current_balance_usd)
@@ -467,6 +497,10 @@ class AccountEvaluator:
                     f"Auto-downshifted {req_spec.symbol} -> {micro_spec.symbol} "
                     f"to fit ${base_budget:.2f} risk budget."
                 )
+
+        if account.account_stage == "FUNDED_NEAR_FLOOR" and qty > 1:
+            qty = 1
+            stage_notes.append("Capped at 1 contract under FUNDED_NEAR_FLOOR shield.")
 
         if qty < profile.min_contracts:
             return _non_actionable_plan(
@@ -526,3 +560,21 @@ class AccountEvaluator:
             tailoring_rationale=" ".join(stage_notes),
             order_ticket_draft=None,
         )
+
+
+def advance_rotation_timestamps(
+    accounts: Sequence[AccountState],
+    envelope: SetupEvaluationEnvelope,
+) -> list[AccountState]:
+    """Update last_routed_setup_at_utc on every account that received an actionable plan."""
+    routed_ids = {
+        plan.account_id
+        for plan in envelope.account_plans
+        if plan.recommended_contracts >= 1
+    }
+    return [
+        acc.model_copy(update={"last_routed_setup_at_utc": envelope.evaluated_at_utc})
+        if acc.account_id in routed_ids
+        else acc
+        for acc in accounts
+    ]

@@ -5,6 +5,7 @@ import {
   AccountState,
   ClassicPatternId,
   FuturesRootSymbol,
+  PortfolioRoutingPolicy,
   RuleProfile,
   SetupGrade,
   SetupTimeframe,
@@ -23,6 +24,8 @@ interface ConfigureViewProps {
   activeProfile: RuleProfile;
   yamlStatus: { message: string; isError: boolean } | null;
   ibkrStatus?: IBKRStatusResponse | null;
+  accounts?: AccountState[];
+  routingPolicy?: PortfolioRoutingPolicy;
   onChangeSymbol: (symbol: FuturesRootSymbol) => void;
   onChangeTimeframe: (timeframe: SetupTimeframe) => void;
   onChangePattern: (patternId: ClassicPatternId) => void;
@@ -35,6 +38,10 @@ interface ConfigureViewProps {
   onChangeAccountStage: (stage: AccountStage) => void;
   onUpdateAccountNumbers: (patch: Partial<AccountState>) => void;
   onImportYaml: (yamlText: string) => Promise<void>;
+  onUpsertAccount?: (account: AccountState) => Promise<void>;
+  onDeleteAccount?: (accountId: string) => Promise<void>;
+  onSeedDemoPortfolio?: () => Promise<void>;
+  onUpdateRoutingPolicy?: (policy: PortfolioRoutingPolicy) => Promise<void>;
 }
 
 function serializeRuleProfileYaml(profile: RuleProfile): string {
@@ -75,6 +82,8 @@ export function ConfigureView({
   activeProfile,
   yamlStatus,
   ibkrStatus,
+  accounts = [],
+  routingPolicy,
   onChangeSymbol,
   onChangeTimeframe,
   onChangePattern,
@@ -87,6 +96,10 @@ export function ConfigureView({
   onChangeAccountStage,
   onUpdateAccountNumbers,
   onImportYaml,
+  onUpsertAccount,
+  onDeleteAccount,
+  onSeedDemoPortfolio,
+  onUpdateRoutingPolicy,
 }: ConfigureViewProps) {
   const [yamlOpen, setYamlOpen] = useState(false);
   const [yamlText, setYamlText] = useState(() => serializeRuleProfileYaml(activeProfile));
@@ -94,6 +107,9 @@ export function ConfigureView({
   const [apiEnvVar, setApiEnvVar] = useState("OPENROUTER_API_KEY");
   const [stage1Driver, setStage1Driver] = useState("jev_openrouter");
   const [stage2Driver, setStage2Driver] = useState("claude_sonnet");
+  const [newAccLabel, setNewAccLabel] = useState("");
+  const [newAccProfile, setNewAccProfile] = useState(activeProfile.profile_id);
+  const [newAccStage, setNewAccStage] = useState<AccountStage>("EVAL_FRESH");
 
   useEffect(() => {
     setYamlText(serializeRuleProfileYaml(activeProfile));
@@ -404,6 +420,252 @@ export function ConfigureView({
                 {isApplying ? "Validating…" : "Validate & Load YAML"}
               </button>
             </div>
+          </div>
+        ) : null}
+      </section>
+
+      {/* SECTION 2B: PHASE 2 MULTI-ACCOUNT PORTFOLIO & ANTI-CORRELATION GUARD */}
+      <section
+        id="section-multi-account"
+        className="space-y-5 rounded-xl border border-slate-800 bg-[#0c121e] p-6"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-50">
+              Multi-Account Portfolio &amp; Anti-Correlation Guard
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-400">
+              Fan 1 <code className="text-emerald-300">TradeSetup</code> across N prop accounts with
+              stage-aware sizing and rotation queuing.
+            </p>
+          </div>
+          {onSeedDemoPortfolio ? (
+            <button
+              id="btn-seed-portfolio"
+              type="button"
+              onClick={() => void onSeedDemoPortfolio()}
+              className="rounded-lg border border-emerald-500/60 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20"
+            >
+              Load 4-Account Prop Portfolio
+            </button>
+          ) : null}
+        </div>
+
+        {routingPolicy && onUpdateRoutingPolicy ? (
+          <div className="grid grid-cols-1 gap-4 text-xs sm:grid-cols-2">
+            <div>
+              <label htmlFor="cfg-routing-mode" className="mb-1 block font-medium text-slate-400">
+                Routing Mode
+              </label>
+              <select
+                id="cfg-routing-mode"
+                value={routingPolicy.mode}
+                onChange={(ev) =>
+                  void onUpdateRoutingPolicy({
+                    ...routingPolicy,
+                    mode: ev.target.value as PortfolioRoutingPolicy["mode"],
+                  })
+                }
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
+              >
+                <option value="single_active">single_active (V1 Single Card)</option>
+                <option value="multi_account_tailored">
+                  multi_account_tailored (Phase 2 Matrix)
+                </option>
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="cfg-max-correlated" className="mb-1 block font-medium text-slate-400">
+                Max Correlated Accounts / Setup
+              </label>
+              <input
+                id="cfg-max-correlated"
+                type="number"
+                min={1}
+                max={20}
+                value={routingPolicy.max_correlated_accounts_per_setup}
+                onChange={(ev) => {
+                  const v = Math.max(1, Number(ev.target.value) || 1);
+                  void onUpdateRoutingPolicy({
+                    ...routingPolicy,
+                    max_correlated_accounts_per_setup: v,
+                  });
+                }}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100 tabular-nums"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="cfg-max-portfolio-risk"
+                className="mb-1 block font-medium text-slate-400"
+              >
+                Max Portfolio Risk / Setup ($ USD)
+              </label>
+              <input
+                id="cfg-max-portfolio-risk"
+                type="number"
+                min={50}
+                step={50}
+                value={routingPolicy.max_portfolio_dollar_risk_usd ?? 350}
+                onChange={(ev) => {
+                  const v = Number(ev.target.value);
+                  if (v > 0) {
+                    void onUpdateRoutingPolicy({
+                      ...routingPolicy,
+                      max_portfolio_dollar_risk_usd: v,
+                    });
+                  }
+                }}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100 tabular-nums"
+              />
+            </div>
+
+            <div className="flex flex-col justify-end">
+              <button
+                id="cfg-rotation-toggle"
+                type="button"
+                aria-pressed={routingPolicy.enable_rotation_queue}
+                onClick={() =>
+                  void onUpdateRoutingPolicy({
+                    ...routingPolicy,
+                    enable_rotation_queue: !routingPolicy.enable_rotation_queue,
+                  })
+                }
+                className={`flex w-full items-center justify-between rounded-full border px-3.5 py-2 text-left text-xs font-medium ${
+                  routingPolicy.enable_rotation_queue
+                    ? "border-emerald-500 bg-emerald-500/15 text-slate-100"
+                    : "border-slate-700 bg-slate-950 text-slate-400"
+                }`}
+              >
+                <span>Account Rotation Queue</span>
+                <span className="font-mono">
+                  {routingPolicy.enable_rotation_queue ? "ON" : "OFF"}
+                </span>
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {accounts.length > 0 ? (
+          <div className="divide-y divide-slate-800 rounded-lg border border-slate-800 bg-slate-950/80 text-xs">
+            {accounts.map((acc) => (
+              <div
+                key={acc.account_id}
+                className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5"
+              >
+                <label className="flex min-w-0 items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={acc.enabled_for_scanning}
+                    onChange={() => {
+                      if (onUpsertAccount) {
+                        void onUpsertAccount({
+                          ...acc,
+                          enabled_for_scanning: !acc.enabled_for_scanning,
+                        });
+                      }
+                    }}
+                    className="accent-emerald-500"
+                  />
+                  <span className="truncate font-medium text-slate-100">{acc.label}</span>
+                  <span className="font-mono text-[11px] text-slate-500">#{acc.priority_rank}</span>
+                </label>
+                <div className="flex items-center gap-2">
+                  <select
+                    aria-label={`Stage for ${acc.label}`}
+                    value={acc.account_stage}
+                    onChange={(ev) => {
+                      if (onUpsertAccount) {
+                        void onUpsertAccount({
+                          ...acc,
+                          account_stage: ev.target.value as AccountStage,
+                        });
+                      }
+                    }}
+                    className="rounded border border-slate-700 bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-200"
+                  >
+                    <option value="PAPER_LEARNING">PAPER_LEARNING</option>
+                    <option value="EVAL_FRESH">EVAL_FRESH</option>
+                    <option value="EVAL_NEAR_TARGET">EVAL_NEAR_TARGET</option>
+                    <option value="FUNDED_NEAR_FLOOR">FUNDED_NEAR_FLOOR</option>
+                    <option value="FUNDED_BUILDING_BUFFER">FUNDED_BUILDING_BUFFER</option>
+                    <option value="FUNDED_PAYOUT_READY">FUNDED_PAYOUT_READY</option>
+                  </select>
+                  {onDeleteAccount ? (
+                    <button
+                      type="button"
+                      disabled={accounts.length <= 1}
+                      onClick={() => void onDeleteAccount(acc.account_id)}
+                      className="rounded border border-slate-700 px-2 py-1 text-[11px] text-slate-400 hover:border-rose-500 hover:text-rose-300 disabled:opacity-30"
+                    >
+                      Remove
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : null}
+
+        {onUpsertAccount ? (
+          <div className="grid grid-cols-1 gap-2 border-t border-slate-800 pt-4 text-xs sm:grid-cols-4">
+            <input
+              id="cfg-new-account-label"
+              type="text"
+              placeholder="Account label (e.g. Apex 50K)"
+              value={newAccLabel}
+              onChange={(ev) => setNewAccLabel(ev.target.value)}
+              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100 sm:col-span-2"
+            />
+            <select
+              id="cfg-new-account-profile"
+              value={newAccProfile}
+              onChange={(ev) => setNewAccProfile(ev.target.value)}
+              className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-slate-100"
+            >
+              {ruleProfiles.map((rp) => (
+                <option key={rp.profile_id} value={rp.profile_id}>
+                  {rp.display_name}
+                </option>
+              ))}
+            </select>
+            <button
+              id="btn-add-account"
+              type="button"
+              onClick={() => {
+                const trimmed = newAccLabel.trim();
+                if (!trimmed) return;
+                const prof =
+                  ruleProfiles.find((r) => r.profile_id === newAccProfile) ?? activeProfile;
+                void onUpsertAccount({
+                  account_id: `acc-${Date.now().toString(36)}`,
+                  label: trimmed,
+                  rule_profile_id: prof.profile_id,
+                  account_stage: newAccStage,
+                  enabled_for_scanning: true,
+                  priority_rank: accounts.length + 1,
+                  current_balance_usd: prof.starting_equity_usd,
+                  high_water_mark_usd: prof.starting_equity_usd,
+                  realized_daily_pnl_usd: 0,
+                  unrealized_open_pnl_usd: 0,
+                  distance_to_drawdown_floor_usd: prof.max_trailing_drawdown_usd ?? 2000,
+                  remaining_daily_loss_usd: prof.max_daily_loss_usd,
+                  remaining_to_target_usd: prof.profit_target_usd ?? null,
+                  display_currency: activeAccount.display_currency,
+                  fx_rate_to_account: 1.0,
+                  fx_usd_to_cad_display: activeAccount.fx_usd_to_cad_display,
+                  open_positions_count: 0,
+                  trades_taken_today: 0,
+                });
+                setNewAccLabel("");
+                setNewAccStage("EVAL_FRESH");
+              }}
+              className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-medium text-slate-100 hover:border-emerald-500"
+            >
+              Add Account
+            </button>
           </div>
         ) : null}
       </section>

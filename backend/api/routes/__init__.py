@@ -14,7 +14,12 @@ from backend.adapters.tradingview_webhook import TradingViewWebhookAdapter
 from backend.ai.gateway import LiteLLMGateway
 from backend.core.account_evaluator import AccountEvaluator
 from backend.core.risk_engine import RiskEngine
-from backend.core.schemas import AccountRiskProfile, RuleProfile, StrategyDefinition
+from backend.core.schemas import (
+    AccountRiskProfile,
+    PortfolioRoutingPolicy,
+    RuleProfile,
+    StrategyDefinition,
+)
 from backend.core.setup_engine import SetupEngine
 from backend.extensions.notifications import NotificationDispatcher
 from backend.extensions.registry import ExtensionRegistry
@@ -43,6 +48,7 @@ class AppContainer:
     rule_profiles: dict[str, RuleProfile]
     active_account_id: str
     notification_dispatcher: NotificationDispatcher
+    routing_policy: PortfolioRoutingPolicy
 
 
 def get_container(request: Request) -> AppContainer:

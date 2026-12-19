@@ -23,6 +23,8 @@ import {
   OrderTicketDraftSchema,
   PortableStrategyBundle,
   PortableStrategyBundleSchema,
+  PortfolioRoutingPolicy,
+  PortfolioRoutingPolicySchema,
   ProvenanceRecord,
   ProvenanceRecordSchema,
   RuleProfile,
@@ -1193,6 +1195,8 @@ export const WatchmanStateResponseSchema = z
     rule_profiles: z.array(RuleProfileSchema),
     active_account: AccountStateSchema,
     available_fixtures: z.array(z.string()),
+    accounts: z.array(AccountStateSchema).optional(),
+    routing_policy: PortfolioRoutingPolicySchema.optional(),
   })
   .strict();
 export type WatchmanStateResponse = z.infer<typeof WatchmanStateResponseSchema>;
@@ -1227,6 +1231,7 @@ export interface EvaluateBarCloseRequest {
   fixture_id: WatchmanFixtureId;
   slice_len?: number;
   account_state?: AccountState;
+  routing_policy?: PortfolioRoutingPolicy;
 }
 
 export interface RecordOutcomeInput {
@@ -1377,9 +1382,74 @@ const FIXTURE_MAP: Record<
   },
 };
 
+const OFFLINE_DEFAULT_POLICY: PortfolioRoutingPolicy = PortfolioRoutingPolicySchema.parse({
+  mode: "single_active",
+  max_correlated_accounts_per_setup: 1,
+  enable_rotation_queue: false,
+});
+
+const OFFLINE_DEMO_ACCOUNTS: AccountState[] = [
+  AccountStateSchema.parse({
+    account_id: "acc-topstep-fresh",
+    label: "Topstep 50K Fresh",
+    rule_profile_id: "prop_topstep_50k",
+    account_stage: "EVAL_FRESH",
+    enabled_for_scanning: true,
+    priority_rank: 1,
+    current_balance_usd: 50400.0,
+    high_water_mark_usd: 50800.0,
+    realized_daily_pnl_usd: 0.0,
+    distance_to_drawdown_floor_usd: 1600.0,
+    remaining_daily_loss_usd: 1000.0,
+    remaining_to_target_usd: 2600.0,
+  }),
+  AccountStateSchema.parse({
+    account_id: "acc-topstep-near",
+    label: "Topstep 50K Near Target",
+    rule_profile_id: "prop_topstep_50k",
+    account_stage: "EVAL_NEAR_TARGET",
+    enabled_for_scanning: true,
+    priority_rank: 2,
+    current_balance_usd: 52600.0,
+    high_water_mark_usd: 52600.0,
+    realized_daily_pnl_usd: 250.0,
+    distance_to_drawdown_floor_usd: 2000.0,
+    remaining_daily_loss_usd: 1250.0,
+    remaining_to_target_usd: 400.0,
+  }),
+  AccountStateSchema.parse({
+    account_id: "acc-bulenox-floor",
+    label: "Bulenox 50K Funded Shield",
+    rule_profile_id: "prop_bulenox_50k",
+    account_stage: "FUNDED_NEAR_FLOOR",
+    enabled_for_scanning: true,
+    priority_rank: 3,
+    current_balance_usd: 48500.0,
+    high_water_mark_usd: 50000.0,
+    realized_daily_pnl_usd: -100.0,
+    distance_to_drawdown_floor_usd: 1000.0,
+    remaining_daily_loss_usd: 900.0,
+  }),
+  AccountStateSchema.parse({
+    account_id: "acc-mffu-payout",
+    label: "MFFU 50K Payout Ready",
+    rule_profile_id: "prop_mffu_50k",
+    account_stage: "FUNDED_PAYOUT_READY",
+    enabled_for_scanning: true,
+    priority_rank: 4,
+    current_balance_usd: 53800.0,
+    high_water_mark_usd: 53800.0,
+    realized_daily_pnl_usd: 0.0,
+    distance_to_drawdown_floor_usd: 3700.0,
+    remaining_daily_loss_usd: 1200.0,
+  }),
+];
+
 const offlineWatchman = {
   ruleProfiles: structuredClone(OFFLINE_RULE_PROFILES),
   activeAccount: structuredClone(OFFLINE_DEFAULT_ACCOUNT),
+  accounts: [structuredClone(OFFLINE_DEFAULT_ACCOUNT)] as AccountState[],
+  routingPolicy: structuredClone(OFFLINE_DEFAULT_POLICY),
   proofs: new Map<string, ProvenanceRecord>(),
   outcomes: [] as TradeOutcome[],
 };
@@ -1387,6 +1457,8 @@ const offlineWatchman = {
 export function resetOfflineWatchmanState(): void {
   offlineWatchman.ruleProfiles = structuredClone(OFFLINE_RULE_PROFILES);
   offlineWatchman.activeAccount = structuredClone(OFFLINE_DEFAULT_ACCOUNT);
+  offlineWatchman.accounts = [structuredClone(OFFLINE_DEFAULT_ACCOUNT)];
+  offlineWatchman.routingPolicy = structuredClone(OFFLINE_DEFAULT_POLICY);
   offlineWatchman.proofs.clear();
   offlineWatchman.outcomes = [];
 }
@@ -1493,96 +1565,195 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
   const stopPts = Math.round(Math.abs(last.close - stopPrice) * 10000) / 10000;
   const stopTicks = Math.max(1, Math.round(stopPts / spec.tickSize));
 
-  const account = req.account_state ?? offlineWatchman.activeAccount;
-  const profile =
-    offlineWatchman.ruleProfiles.find((p) => p.profile_id === account.rule_profile_id) ??
-    offlineWatchman.ruleProfiles[0];
-
-  const remainingDaily =
-    Math.round((profile.max_daily_loss_usd + account.realized_daily_pnl_usd) * 100) / 100;
-  const rawFloor = account.high_water_mark_usd - (profile.max_trailing_drawdown_usd ?? 2000);
-  const floor =
-    profile.drawdown_lock_equity_usd != null
-      ? Math.min(rawFloor, profile.drawdown_lock_equity_usd)
-      : rawFloor;
-  const remainingDd = Math.round((account.current_balance_usd - floor) * 100) / 100;
-
-  let budget = Math.max(
-    0,
-    Math.min(
-      account.risk_per_trade_override_usd ?? profile.default_risk_per_trade_usd,
-      remainingDaily,
-      remainingDd
-    )
-  );
-  let appliedR = 2.0;
-  let routingDecision:
-    | "EXECUTE_MANUAL"
-    | "DOWNSIZED_FOR_STATE"
-    | "SKIP_BUFFER_PRESERVATION"
-    | "BLOCKED_CIRCUIT_BREAKER" = "EXECUTE_MANUAL";
-  let notes: string[] = [];
-
-  if (remainingDaily <= 0 || remainingDd <= 0) {
-    routingDecision = "BLOCKED_CIRCUIT_BREAKER";
-    notes.push("Daily or drawdown circuit breaker triggered.");
-  } else if (account.account_stage === "FUNDED_PAYOUT_READY") {
-    routingDecision = "SKIP_BUFFER_PRESERVATION";
-    notes.push("Variance shield: preserving payout-ready balance.");
-  } else if (account.account_stage === "EVAL_NEAR_TARGET") {
-    budget = Math.round(budget * 0.45 * 100) / 100;
-    appliedR = 1.33;
-    routingDecision = "DOWNSIZED_FOR_STATE";
-    notes.push("EVAL_NEAR_TARGET: downsized risk & 1.33R base-hit target for consistency rule.");
-  } else if (account.account_stage === "FUNDED_NEAR_FLOOR") {
-    budget = Math.round(budget * 0.35 * 100) / 100;
-    appliedR = 1.5;
-    routingDecision = "DOWNSIZED_FOR_STATE";
-    notes.push("FUNDED_NEAR_FLOOR: strict minimum sizing shield protecting account lifespan.");
+  const policy = req.routing_policy ?? offlineWatchman.routingPolicy;
+  const setupId = `stp-off-${Date.now().toString(36)}`;
+  let evalAccounts: AccountState[];
+  if (!req.account_state && policy.mode === "multi_account_tailored") {
+    const enabled = offlineWatchman.accounts.filter((a) => a.enabled_for_scanning);
+    evalAccounts = enabled.length > 0 ? [...enabled] : [offlineWatchman.activeAccount];
+    if (policy.enable_rotation_queue) {
+      evalAccounts.sort((a, b) => {
+        const aNull = a.last_routed_setup_at_utc == null ? 0 : 1;
+        const bNull = b.last_routed_setup_at_utc == null ? 0 : 1;
+        if (aNull !== bNull) return aNull - bNull;
+        const aTs = a.last_routed_setup_at_utc ?? "";
+        const bTs = b.last_routed_setup_at_utc ?? "";
+        if (aTs !== bTs) return aTs.localeCompare(bTs);
+        return a.priority_rank - b.priority_rank || a.account_id.localeCompare(b.account_id);
+      });
+    } else {
+      evalAccounts.sort(
+        (a, b) => a.priority_rank - b.priority_rank || a.account_id.localeCompare(b.account_id)
+      );
+    }
+  } else {
+    evalAccounts = [req.account_state ?? offlineWatchman.activeAccount];
   }
 
-  let execSymbol: FuturesRootSymbol = symbol;
-  let execSpec = spec;
-  let downshiftedFrom: FuturesRootSymbol | null = null;
-  let qty = 0;
-  let unitRisk = stopPts * execSpec.pointValue;
+  let actionableCount = 0;
+  let cumulativeRisk = 0;
+  const portfolioWarnings: string[] = [];
+  const accountPlans = evalAccounts.map((account, idx) => {
+    const profile =
+      offlineWatchman.ruleProfiles.find((p) => p.profile_id === account.rule_profile_id) ??
+      offlineWatchman.ruleProfiles[0];
+    const remainingDaily =
+      Math.round((profile.max_daily_loss_usd + account.realized_daily_pnl_usd) * 100) / 100;
+    const rawFloor = account.high_water_mark_usd - (profile.max_trailing_drawdown_usd ?? 2000);
+    const floor =
+      profile.drawdown_lock_equity_usd != null
+        ? Math.min(rawFloor, profile.drawdown_lock_equity_usd)
+        : rawFloor;
+    const remainingDd = Math.round((account.current_balance_usd - floor) * 100) / 100;
 
-  if (routingDecision === "EXECUTE_MANUAL" || routingDecision === "DOWNSIZED_FOR_STATE") {
-    const cap = execSpec.microPair ? profile.max_mini_contracts : profile.max_micro_contracts;
-    qty = unitRisk > 0 ? Math.min(cap, Math.floor(budget / unitRisk)) : 0;
-    if (qty === 0 && execSpec.microPair && budget > 0) {
-      const microSym = execSpec.microPair;
-      const microSpec = CONTRACT_SPECS[microSym];
-      const microRisk = stopPts * microSpec.pointValue;
-      const microQty = Math.min(profile.max_micro_contracts, Math.floor(budget / microRisk));
-      if (microQty >= 1) {
-        execSymbol = microSym;
-        execSpec = microSpec;
-        downshiftedFrom = symbol;
-        unitRisk = microRisk;
-        qty = microQty;
-        notes.push(`Auto-downshifted ${symbol} -> ${microSym} to fit $${budget.toFixed(2)} budget.`);
+    let budget = Math.max(
+      0,
+      Math.min(
+        account.risk_per_trade_override_usd ?? profile.default_risk_per_trade_usd,
+        remainingDaily,
+        remainingDd
+      )
+    );
+    let appliedR = 2.0;
+    let routingDecision:
+      | "EXECUTE_MANUAL"
+      | "DOWNSIZED_FOR_STATE"
+      | "SKIP_BUFFER_PRESERVATION"
+      | "QUEUED_ROTATION_GUARD"
+      | "BLOCKED_CIRCUIT_BREAKER" = "EXECUTE_MANUAL";
+    const notes: string[] = [];
+
+    if (remainingDaily <= 0 || remainingDd <= 0) {
+      routingDecision = "BLOCKED_CIRCUIT_BREAKER";
+      notes.push("Daily or drawdown circuit breaker triggered.");
+    } else if (account.account_stage === "FUNDED_PAYOUT_READY") {
+      routingDecision = "SKIP_BUFFER_PRESERVATION";
+      notes.push("Variance shield: preserving payout-ready balance.");
+    } else if (account.account_stage === "EVAL_NEAR_TARGET") {
+      budget = Math.round(budget * 0.45 * 100) / 100;
+      appliedR = 1.33;
+      routingDecision = "DOWNSIZED_FOR_STATE";
+      notes.push("EVAL_NEAR_TARGET: downsized risk & 1.33R base-hit target for consistency rule.");
+    } else if (account.account_stage === "FUNDED_NEAR_FLOOR") {
+      budget = Math.round(budget * 0.35 * 100) / 100;
+      appliedR = 1.5;
+      routingDecision = "DOWNSIZED_FOR_STATE";
+      notes.push("FUNDED_NEAR_FLOOR: strict minimum sizing shield protecting account lifespan.");
+    } else if (account.account_stage === "FUNDED_BUILDING_BUFFER") {
+      budget = Math.round(budget * 0.75 * 100) / 100;
+      appliedR = 1.75;
+      routingDecision = "EXECUTE_MANUAL";
+      notes.push("FUNDED_BUILDING_BUFFER: balanced 0.75x risk & 1.75R target.");
+    }
+
+    let execSymbol: FuturesRootSymbol = symbol;
+    let execSpec = spec;
+    let downshiftedFrom: FuturesRootSymbol | null = null;
+    let qty = 0;
+    let unitRisk = stopPts * execSpec.pointValue;
+
+    if (routingDecision === "EXECUTE_MANUAL" || routingDecision === "DOWNSIZED_FOR_STATE") {
+      const cap = execSpec.microPair ? profile.max_mini_contracts : profile.max_micro_contracts;
+      qty = unitRisk > 0 ? Math.min(cap, Math.floor(budget / unitRisk)) : 0;
+      if (qty === 0 && execSpec.microPair && budget > 0) {
+        const microSym = execSpec.microPair;
+        const microSpec = CONTRACT_SPECS[microSym];
+        const microRisk = stopPts * microSpec.pointValue;
+        const microQty = Math.min(profile.max_micro_contracts, Math.floor(budget / microRisk));
+        if (microQty >= 1) {
+          execSymbol = microSym;
+          execSpec = microSpec;
+          downshiftedFrom = symbol;
+          unitRisk = microRisk;
+          qty = microQty;
+          notes.push(`Auto-downshifted ${symbol} -> ${microSym} to fit $${budget.toFixed(2)} budget.`);
+        }
+      }
+      if (account.account_stage === "FUNDED_NEAR_FLOOR" && qty > 1) {
+        qty = 1;
+        notes.push("Capped at 1 contract under FUNDED_NEAR_FLOOR shield.");
+      }
+      if (qty < 1) {
+        routingDecision = "BLOCKED_CIRCUIT_BREAKER";
+        qty = 0;
+        notes.push(`Budget $${budget.toFixed(2)} below 1 ${execSymbol} stop risk.`);
       }
     }
-    if (qty < 1) {
-      routingDecision = "BLOCKED_CIRCUIT_BREAKER";
-      qty = 0;
-      notes.push(`Budget $${budget.toFixed(2)} below 1 ${execSymbol} stop risk.`);
-    }
-  }
 
-  const actionable =
-    routingDecision === "EXECUTE_MANUAL" || routingDecision === "DOWNSIZED_FOR_STATE";
-  const finalQty = actionable ? qty : 0;
-  const dollarRisk = actionable ? Math.round(finalQty * unitRisk * 100) / 100 : 0;
-  const reward = actionable ? Math.round(dollarRisk * appliedR * 100) / 100 : 0;
-  const takeProfit = roundTick(last.close + stopPts * appliedR, execSpec.tickSize);
-  const targetTicks = Math.max(1, Math.round(stopTicks * appliedR));
-  const ddPct =
-    remainingDd > 0 && actionable ? Math.round((dollarRisk / remainingDd) * 10000) / 100 : 0;
-  const rationale =
-    notes.join(" ") ||
-    `Full ${appliedR.toFixed(1)}R target capture (${ddPct.toFixed(1)}% of drawdown buffer).`;
+    let candidateRisk = qty * unitRisk;
+    if (
+      policy.mode === "multi_account_tailored" &&
+      qty >= 1 &&
+      (routingDecision === "EXECUTE_MANUAL" || routingDecision === "DOWNSIZED_FOR_STATE")
+    ) {
+      const hitCountCap = actionableCount >= policy.max_correlated_accounts_per_setup;
+      const hitDollarCap =
+        policy.max_portfolio_dollar_risk_usd != null &&
+        cumulativeRisk + candidateRisk > policy.max_portfolio_dollar_risk_usd;
+      if (hitCountCap || hitDollarCap) {
+        routingDecision = "QUEUED_ROTATION_GUARD";
+        qty = 0;
+        candidateRisk = 0;
+        const warn = hitDollarCap && !hitCountCap
+          ? `${account.label}: deferred by portfolio dollar risk cap (${symbol}).`
+          : `${account.label}: deferred by correlated-risk cap (${symbol}).`;
+        notes.length = 0;
+        notes.push(warn);
+        portfolioWarnings.push(warn);
+      }
+    }
+
+    const actionable =
+      routingDecision === "EXECUTE_MANUAL" || routingDecision === "DOWNSIZED_FOR_STATE";
+    const finalQty = actionable ? qty : 0;
+    const dollarRisk = actionable ? Math.round(finalQty * unitRisk * 100) / 100 : 0;
+    const reward = actionable ? Math.round(dollarRisk * appliedR * 100) / 100 : 0;
+    const takeProfit = roundTick(last.close + stopPts * appliedR, execSpec.tickSize);
+    const targetTicks = Math.max(1, Math.round(stopTicks * appliedR));
+    const ddPct =
+      remainingDd > 0 && actionable ? Math.round((dollarRisk / remainingDd) * 10000) / 100 : 0;
+    const rationale =
+      notes.join(" ") ||
+      `Full ${appliedR.toFixed(1)}R target capture (${ddPct.toFixed(1)}% of drawdown buffer).`;
+
+    if (actionable) {
+      actionableCount += 1;
+      cumulativeRisk = Math.round((cumulativeRisk + dollarRisk) * 100) / 100;
+      if (policy.mode === "multi_account_tailored" && policy.enable_rotation_queue) {
+        const stored = offlineWatchman.accounts.find((a) => a.account_id === account.account_id);
+        if (stored) {
+          stored.last_routed_setup_at_utc = last.timestamp_utc;
+        }
+      }
+    }
+
+    return {
+      plan_id: `pln-off-${Date.now().toString(36)}-${idx}`,
+      setup_id: setupId,
+      account_id: account.account_id,
+      account_label: account.label,
+      account_stage: account.account_stage,
+      routing_decision: routingDecision,
+      suitability_score: actionable ? 0.88 : routingDecision === "QUEUED_ROTATION_GUARD" ? 0.7 : 0.15,
+      hitl_locked: true as const,
+      execution_symbol: execSymbol,
+      downshifted_from_symbol: downshiftedFrom,
+      recommended_contracts: finalQty,
+      entry_price: last.close,
+      stop_loss_price: stopPrice,
+      take_profit_price: takeProfit,
+      stop_ticks: stopTicks,
+      target_ticks: targetTicks,
+      applied_r_multiple: appliedR,
+      dollar_risk_usd: dollarRisk,
+      projected_reward_usd: reward,
+      pct_of_dd_floor_risked: ddPct,
+      post_stop_daily_buffer_usd: Math.round((remainingDaily - dollarRisk) * 100) / 100,
+      post_stop_dd_buffer_usd: Math.round((remainingDd - dollarRisk) * 100) / 100,
+      tailoring_rationale: rationale,
+      order_ticket_draft: null,
+    };
+  });
 
   const grade: SetupGrade = rvol >= 1.75 ? "A+" : rvol >= 1.45 ? "A" : "B+";
   const thesisLabel =
@@ -1591,7 +1762,6 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
       : patternId === "bull_flag"
         ? `Confirmed bull flag breakout at ${last.close.toFixed(2)}`
         : `Confirmed 15m ORB long breakout at ${last.close.toFixed(2)}`;
-  const setupId = `stp-off-${Date.now().toString(36)}`;
   const envelope = SetupEvaluationEnvelopeSchema.parse({
     envelope_id: `env-off-${Date.now().toString(36)}`,
     evaluated_at_utc: last.timestamp_utc,
@@ -1628,40 +1798,9 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
         `Confirm follow-through holds above structure.`,
       ],
     },
-    routing_policy: {
-      mode: "single_active",
-      max_correlated_accounts_per_setup: 1,
-      enable_rotation_queue: false,
-    },
-    account_plans: [
-      {
-        plan_id: `pln-off-${Date.now().toString(36)}`,
-        setup_id: setupId,
-        account_id: account.account_id,
-        account_label: account.label,
-        account_stage: account.account_stage,
-        routing_decision: routingDecision,
-        suitability_score: actionable ? 0.88 : 0.15,
-        hitl_locked: true,
-        execution_symbol: execSymbol,
-        downshifted_from_symbol: downshiftedFrom,
-        recommended_contracts: finalQty,
-        entry_price: last.close,
-        stop_loss_price: stopPrice,
-        take_profit_price: takeProfit,
-        stop_ticks: stopTicks,
-        target_ticks: targetTicks,
-        applied_r_multiple: appliedR,
-        dollar_risk_usd: dollarRisk,
-        projected_reward_usd: reward,
-        pct_of_dd_floor_risked: ddPct,
-        post_stop_daily_buffer_usd: Math.round((remainingDaily - dollarRisk) * 100) / 100,
-        post_stop_dd_buffer_usd: Math.round((remainingDd - dollarRisk) * 100) / 100,
-        tailoring_rationale: rationale,
-        order_ticket_draft: null,
-      },
-    ],
-    portfolio_warnings: [],
+    routing_policy: policy,
+    account_plans: accountPlans,
+    portfolio_warnings: portfolioWarnings,
   });
 
   const proof = ProvenanceRecordSchema.parse({
@@ -1705,9 +1844,10 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
     },
     stage2_prompt_sha256: "00000000offline00000000bearcritique000000000000000000000000000000",
     tokens_spent: 0,
-    account_evaluation_traces: [
-      `${account.label} [${account.account_stage}] -> ${routingDecision}: ${finalQty}x ${execSymbol} (risk=$${dollarRisk.toFixed(2)}) — ${rationale}`,
-    ],
+    account_evaluation_traces: accountPlans.map(
+      (p) =>
+        `${p.account_label} [${p.account_stage}] -> ${p.routing_decision}: ${p.recommended_contracts}x ${p.execution_symbol} (risk=$${p.dollar_risk_usd.toFixed(2)})`
+    ),
   });
   offlineWatchman.proofs.set(proofId, proof);
 
@@ -1760,12 +1900,20 @@ export async function fetchWatchmanState(): Promise<ApiResult<WatchmanStateRespo
       const parsed = WatchmanStateResponseSchema.parse(payload);
       offlineWatchman.ruleProfiles = structuredClone(parsed.rule_profiles);
       offlineWatchman.activeAccount = structuredClone(parsed.active_account);
+      if (parsed.accounts) {
+        offlineWatchman.accounts = structuredClone(parsed.accounts);
+      }
+      if (parsed.routing_policy) {
+        offlineWatchman.routingPolicy = structuredClone(parsed.routing_policy);
+      }
       return parsed;
     },
     () => ({
       rule_profiles: structuredClone(offlineWatchman.ruleProfiles),
       active_account: structuredClone(offlineWatchman.activeAccount),
       available_fixtures: Object.keys(FIXTURE_MAP),
+      accounts: structuredClone(offlineWatchman.accounts),
+      routing_policy: structuredClone(offlineWatchman.routingPolicy),
     })
   );
 }
@@ -1784,10 +1932,16 @@ export async function updateActiveAccount(
     (payload) => {
       const parsed = AccountStateSchema.parse(payload);
       offlineWatchman.activeAccount = structuredClone(parsed);
+      const idx = offlineWatchman.accounts.findIndex((a) => a.account_id === parsed.account_id);
+      if (idx >= 0) offlineWatchman.accounts[idx] = structuredClone(parsed);
+      else offlineWatchman.accounts.push(structuredClone(parsed));
       return parsed;
     },
     () => {
       offlineWatchman.activeAccount = structuredClone(validated);
+      const idx = offlineWatchman.accounts.findIndex((a) => a.account_id === validated.account_id);
+      if (idx >= 0) offlineWatchman.accounts[idx] = structuredClone(validated);
+      else offlineWatchman.accounts.push(structuredClone(validated));
       return structuredClone(validated);
     }
   );
@@ -2088,6 +2242,113 @@ export async function stageIbkrPaperPlan(params: {
     throw new Error(body.detail ?? `IBKR Paper staging failed (${response.status}).`);
   }
   return OrderTicketDraftSchema.parse((await response.json()) as unknown);
+}
+
+// ---------------------------------------------------------------------------
+// Slice 4: Phase 2 Multi-Account Portfolio CRUD & Routing Policy Helpers
+// ---------------------------------------------------------------------------
+
+export async function upsertWatchmanAccount(
+  account: AccountState
+): Promise<ApiResult<AccountState>> {
+  const validated = AccountStateSchema.parse(account);
+  return fetchJsonOrOffline(
+    "/api/watchman/accounts",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(validated),
+    },
+    (payload) => {
+      const parsed = AccountStateSchema.parse(payload);
+      const idx = offlineWatchman.accounts.findIndex((a) => a.account_id === parsed.account_id);
+      if (idx >= 0) offlineWatchman.accounts[idx] = structuredClone(parsed);
+      else offlineWatchman.accounts.push(structuredClone(parsed));
+      return parsed;
+    },
+    () => {
+      const idx = offlineWatchman.accounts.findIndex((a) => a.account_id === validated.account_id);
+      if (idx >= 0) offlineWatchman.accounts[idx] = structuredClone(validated);
+      else offlineWatchman.accounts.push(structuredClone(validated));
+      return structuredClone(validated);
+    }
+  );
+}
+
+export async function deleteWatchmanAccount(accountId: string): Promise<ApiResult<string>> {
+  return fetchJsonOrOffline(
+    `/api/watchman/accounts/${encodeURIComponent(accountId)}`,
+    { method: "DELETE", headers: { Accept: "application/json" } },
+    () => {
+      offlineWatchman.accounts = offlineWatchman.accounts.filter((a) => a.account_id !== accountId);
+      return accountId;
+    },
+    () => {
+      if (offlineWatchman.accounts.length > 1) {
+        offlineWatchman.accounts = offlineWatchman.accounts.filter(
+          (a) => a.account_id !== accountId
+        );
+      }
+      return accountId;
+    }
+  );
+}
+
+export async function seedDemoPortfolio(): Promise<ApiResult<WatchmanStateResponse>> {
+  return fetchJsonOrOffline(
+    "/api/watchman/accounts/seed-demo-portfolio",
+    { method: "POST", headers: { Accept: "application/json" } },
+    (payload) => {
+      const parsed = WatchmanStateResponseSchema.parse(payload);
+      offlineWatchman.ruleProfiles = structuredClone(parsed.rule_profiles);
+      offlineWatchman.activeAccount = structuredClone(parsed.active_account);
+      if (parsed.accounts) offlineWatchman.accounts = structuredClone(parsed.accounts);
+      if (parsed.routing_policy) {
+        offlineWatchman.routingPolicy = structuredClone(parsed.routing_policy);
+      }
+      return parsed;
+    },
+    () => {
+      offlineWatchman.accounts = structuredClone(OFFLINE_DEMO_ACCOUNTS);
+      offlineWatchman.activeAccount = structuredClone(OFFLINE_DEMO_ACCOUNTS[0]);
+      offlineWatchman.routingPolicy = PortfolioRoutingPolicySchema.parse({
+        mode: "multi_account_tailored",
+        max_correlated_accounts_per_setup: 2,
+        max_portfolio_dollar_risk_usd: 350.0,
+        enable_rotation_queue: true,
+      });
+      return {
+        rule_profiles: structuredClone(offlineWatchman.ruleProfiles),
+        active_account: structuredClone(offlineWatchman.activeAccount),
+        available_fixtures: Object.keys(FIXTURE_MAP),
+        accounts: structuredClone(offlineWatchman.accounts),
+        routing_policy: structuredClone(offlineWatchman.routingPolicy),
+      };
+    }
+  );
+}
+
+export async function updateRoutingPolicy(
+  policy: PortfolioRoutingPolicy
+): Promise<ApiResult<PortfolioRoutingPolicy>> {
+  const validated = PortfolioRoutingPolicySchema.parse(policy);
+  return fetchJsonOrOffline(
+    "/api/watchman/routing-policy",
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(validated),
+    },
+    (payload) => {
+      const parsed = PortfolioRoutingPolicySchema.parse(payload);
+      offlineWatchman.routingPolicy = structuredClone(parsed);
+      return parsed;
+    },
+    () => {
+      offlineWatchman.routingPolicy = structuredClone(validated);
+      return structuredClone(validated);
+    }
+  );
 }
 
 

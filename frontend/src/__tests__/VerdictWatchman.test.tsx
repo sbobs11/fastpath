@@ -192,4 +192,43 @@ describe("VerdictWatchman App (Slice 1)", () => {
     expect(document.getElementById("btn-export-csv")).not.toBeNull();
     await user.click(document.getElementById("btn-export-csv") as HTMLButtonElement);
   });
+
+  it("seeds 4-account demo portfolio and renders tailored MultiAccountMatrix on clean ORB replay", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(document.getElementById("btn-tab-config") as HTMLButtonElement);
+    await waitFor(() => {
+      expect(document.getElementById("btn-seed-portfolio")).not.toBeNull();
+    });
+    await user.click(document.getElementById("btn-seed-portfolio") as HTMLButtonElement);
+
+    await waitFor(() => {
+      expect(document.getElementById("btn-header-prop-pill")?.textContent).toContain(
+        "Portfolio · 4 accounts"
+      );
+    });
+
+    await user.click(document.getElementById("btn-tab-live") as HTMLButtonElement);
+    await user.click(document.getElementById("btn-eval-clean-orb") as HTMLButtonElement);
+
+    await waitFor(() => {
+      expect(document.getElementById("multi-account-matrix")).not.toBeNull();
+    });
+
+    expect(document.getElementById("portfolio-warnings-banner")).not.toBeNull();
+    expect(screen.getByTestId("matrix-row-acc-topstep-fresh").textContent).toContain(
+      "EXECUTE_MANUAL"
+    );
+    expect(screen.getByTestId("matrix-row-acc-topstep-near").textContent).toContain(
+      "DOWNSIZED_FOR_STATE"
+    );
+    expect(screen.getByTestId("matrix-row-acc-bulenox-floor").textContent).toContain(
+      "QUEUED_ROTATION_GUARD"
+    );
+    expect(screen.getByTestId("matrix-row-acc-mffu-payout").textContent).toContain(
+      "SKIP_BUFFER_PRESERVATION"
+    );
+  });
 });
+
