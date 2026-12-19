@@ -8,6 +8,7 @@ import {
   CapabilitiesManifest,
   CapabilitiesManifestSchema,
   ClassicPatternId,
+  ConnectionStateSchema,
   EODReviewSummary,
   EODReviewSummarySchema,
   ExtensionManifest,
@@ -32,6 +33,8 @@ import {
   StrategiesCatalogResponse,
   StrategiesCatalogResponseSchema,
   StrategyDefinition,
+  TailoredOrderPlan,
+  TradeDirection,
   TradeOutcome,
   TradeOutcomeSchema,
   TradeOutcomeStatus,
@@ -668,6 +671,15 @@ export function buildSanitizedYamlExport(
   });
 }
 
+function apiUrl(path: string): string {
+  const env = (import.meta as { env?: Record<string, string | undefined> }).env;
+  const base = (env?.VITE_API_BASE_URL ?? "").trim().replace(/\/+$/, "");
+  if (!base || /^https?:\/\//i.test(path)) {
+    return path;
+  }
+  return `${base}${path.startsWith("/") ? path : `/${path}`}`;
+}
+
 async function fetchJsonOrOffline<T>(
   input: string,
   init: RequestInit | undefined,
@@ -676,7 +688,7 @@ async function fetchJsonOrOffline<T>(
 ): Promise<ApiResult<T>> {
   let response: Response | null = null;
   try {
-    response = await fetch(input, init);
+    response = await fetch(apiUrl(input), init);
   } catch {
     return {
       data: offlineFallback(),
@@ -1785,7 +1797,7 @@ export async function importRuleProfileYaml(
   yamlContent: string
 ): Promise<ApiResult<RuleProfile>> {
   try {
-    const response = await fetch("/api/watchman/rule-profiles/import-yaml", {
+    const response = await fetch(apiUrl("/api/watchman/rule-profiles/import-yaml"), {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify({ yaml_content: yamlContent }),
@@ -1991,7 +2003,7 @@ export async function fetchAnalyticsSummary(): Promise<ApiResult<AnalyticsSummar
 
 export async function exportOutcomesCsv(): Promise<string> {
   try {
-    const resp = await fetch("/api/watchman/outcomes/export.csv");
+    const resp = await fetch(apiUrl("/api/watchman/outcomes/export.csv"));
     if (resp.ok) {
       return await resp.text();
     }
@@ -2020,6 +2032,62 @@ export async function exportOutcomesCsv(): Promise<string> {
     cols.map((c) => String(o[c] ?? "")).join(",")
   );
   return [header, ...rows].join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// Slice 3: Local IBKR Paper (DU..., transmit=False) Status & Staging Helpers
+// ---------------------------------------------------------------------------
+
+export const IBKRStatusResponseSchema = z
+  .object({
+    connected: z.boolean(),
+    connection_state: ConnectionStateSchema,
+    account_id_masked: z.string().min(1),
+    host: z.string().min(1),
+    port: z.number().int().min(1).max(65535),
+    can_stage_untransmitted: z.boolean(),
+    notes: z.string().nullable().optional(),
+  })
+  .strict();
+export type IBKRStatusResponse = z.infer<typeof IBKRStatusResponseSchema>;
+
+export async function fetchIbkrPaperStatus(): Promise<ApiResult<IBKRStatusResponse>> {
+  return fetchJsonOrOffline(
+    "/api/watchman/ibkr/status",
+    { method: "GET", headers: { Accept: "application/json" } },
+    (payload) => IBKRStatusResponseSchema.parse(payload),
+    () => ({
+      connected: false,
+      connection_state: "disconnected",
+      account_id_masked: "unconfigured",
+      host: "127.0.0.1",
+      port: 7497,
+      can_stage_untransmitted: false,
+      notes:
+        "Run FastPath locally beside IBKR TWS Paper (port 7497) to stage untransmitted brackets.",
+    })
+  );
+}
+
+export async function stageIbkrPaperPlan(params: {
+  plan: TailoredOrderPlan;
+  direction: TradeDirection;
+  front_month_code?: string | null;
+}): Promise<OrderTicketDraft> {
+  const response = await fetch(apiUrl("/api/watchman/ibkr/stage-plan"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({
+      plan: params.plan,
+      direction: params.direction,
+      front_month_code: params.front_month_code ?? null,
+    }),
+  });
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(body.detail ?? `IBKR Paper staging failed (${response.status}).`);
+  }
+  return OrderTicketDraftSchema.parse((await response.json()) as unknown);
 }
 
 

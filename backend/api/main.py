@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 
+from backend.adapters.ibkr_paper import IBKRPaperAdapter
 from backend.adapters.mock_broker import MockBrokerAdapter
 from backend.adapters.tradingview_webhook import TradingViewWebhookAdapter
 from backend.ai.bear_critique import BearCritiqueEngine
@@ -145,6 +146,7 @@ def create_app(
     engine, session_factory = create_session_factory(resolved_db_url)
     gateway = LiteLLMGateway()
     broker = MockBrokerAdapter()
+    ibkr_paper = IBKRPaperAdapter.from_env()
     charting = TradingViewWebhookAdapter()
     risk_engine = RiskEngine()
     setup_engine = SetupEngine(bear_critique_engine=BearCritiqueEngine(gateway=gateway))
@@ -222,6 +224,7 @@ def create_app(
         session_factory=session_factory,
         gateway=gateway,
         broker=broker,
+        ibkr_paper=ibkr_paper,
         charting=charting,
         risk_engine=risk_engine,
         mcp_manager=mcp_manager,
@@ -236,6 +239,17 @@ def create_app(
         notification_dispatcher=notification_dispatcher,
     )
 
+    extra_cors = [
+        origin.strip()
+        for origin in os.environ.get("FASTPATH_CORS_ORIGINS", "").split(",")
+        if origin.strip()
+    ]
+    allow_origins = [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        *extra_cors,
+    ]
+
     application = FastAPI(
         title="FastPath API",
         description=(
@@ -246,10 +260,7 @@ def create_app(
     )
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=[
-            "http://localhost:5173",
-            "http://127.0.0.1:5173",
-        ],
+        allow_origins=allow_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

@@ -8,6 +8,7 @@ from fastapi import Request
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from backend.adapters.ibkr_paper import IBKRPaperAdapter
 from backend.adapters.mock_broker import MockBrokerAdapter
 from backend.adapters.tradingview_webhook import TradingViewWebhookAdapter
 from backend.ai.gateway import LiteLLMGateway
@@ -29,6 +30,7 @@ class AppContainer:
     session_factory: sessionmaker[Session]
     gateway: LiteLLMGateway
     broker: MockBrokerAdapter
+    ibkr_paper: IBKRPaperAdapter
     charting: TradingViewWebhookAdapter
     risk_engine: RiskEngine
     mcp_manager: MCPClientManager

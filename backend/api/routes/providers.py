@@ -21,6 +21,7 @@ def get_provider_capabilities(
     """Return explicit capability manifests across broker, charting, and MCP adapters."""
     manifests: list[CapabilitiesManifest] = [
         container.broker.get_capabilities(),
+        container.ibkr_paper.get_capabilities(),
         container.charting.get_capabilities(),
     ]
     manifests.extend(container.mcp_manager.discover_capabilities())

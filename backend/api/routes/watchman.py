@@ -13,6 +13,12 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 
+from backend.adapters.base import (
+    AdapterError,
+    CapabilityUnsupportedError,
+    HITLViolationError,
+)
+from backend.adapters.ibkr_paper import mask_account_id
 from backend.api.routes import AppContainer, get_container
 from backend.core.account_evaluator import RuleProfileSanitizationError, parse_rule_profile_yaml
 from backend.core.analytics import compute_analytics_summary, outcomes_to_csv
@@ -20,14 +26,18 @@ from backend.core.schemas import (
     AccountState,
     AnalyticsSummary,
     ClassicPatternId,
+    ConnectionState,
     FuturesRootSymbol,
     OHLCVBar,
+    OrderTicketDraft,
     PortfolioRoutingPolicy,
     ProvenanceRecord,
     RuleProfile,
     SetupEvaluationEnvelope,
     SetupGrade,
     SetupTimeframe,
+    TailoredOrderPlan,
+    TradeDirection,
     TradeOutcome,
     TradeOutcomeStatus,
 )
@@ -132,6 +142,43 @@ class RecordOutcomeRequest(BaseModel):
     adherence_tags: list[str] = Field(default_factory=list)
     notes: str | None = None
     broker_execution_id: str | None = None
+
+
+class IBKRStatusResponse(BaseModel):
+    """Non-sensitive connection and HITL capability status for local IBKR Paper TWS."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    connected: bool
+    connection_state: ConnectionState
+    account_id_masked: str
+    host: str
+    port: int
+    can_stage_untransmitted: bool
+    notes: str | None = None
+
+
+class StageIBKRPlanRequest(BaseModel):
+    """Request to stage an untransmitted (transmit=False) bracket in IBKR Paper TWS."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    plan: TailoredOrderPlan
+    direction: TradeDirection
+    front_month_code: str | None = None
+
+
+class PollIBKRCloseRequest(BaseModel):
+    """Poll closed CME futures bars from local IBKR Paper and run the 3-stage pipeline."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    symbol: FuturesRootSymbol = "MNQ"
+    timeframe: SetupTimeframe = "5m"
+    pattern_id: ClassicPatternId = "orb_15m"
+    min_grade: SetupGrade = "A"
+    slack_enabled: bool = False
+    bar_count: int = Field(default=12, ge=4, le=200)
 
 
 def _load_active_account(container: AppContainer) -> AccountState:
@@ -255,35 +302,30 @@ def import_rule_profile_yaml(
     return profile
 
 
-@router.post("/evaluate-close", response_model=EvaluateCloseResponse)
-def evaluate_bar_close(
-    payload: EvaluateCloseRequest,
-    container: ContainerDep,
+def _evaluate_and_persist_bars(
+    *,
+    container: AppContainer,
+    bars: list[OHLCVBar],
+    symbol: FuturesRootSymbol,
+    timeframe: SetupTimeframe,
+    pattern_id: ClassicPatternId,
+    min_rvol: float | None,
+    min_grade: SetupGrade,
+    slack_enabled: bool,
+    clock_utc: datetime | None,
+    account_override: AccountState | None,
 ) -> EvaluateCloseResponse:
-    """Evaluate a closed intraday bar once via SetupEngine and tailor for the active account."""
-    if payload.bars is not None and len(payload.bars) > 0:
-        bars = payload.bars
-        symbol = payload.symbol
-    elif payload.fixture_id is not None:
-        bars, fixture_symbol = _load_fixture_bars(payload.fixture_id, payload.slice_len)
-        symbol = fixture_symbol if payload.symbol == "MNQ" else payload.symbol
-    else:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Either 'bars' or 'fixture_id' must be provided.",
-        )
-
-    clock_utc = payload.clock_utc or bars[-1].timestamp_utc
+    resolved_clock = clock_utc or bars[-1].timestamp_utc
     setup, provenance = container.setup_engine.evaluate_bar_close(
         bars=bars,
-        clock_utc=clock_utc,
+        clock_utc=resolved_clock,
         symbol=symbol,
-        timeframe=payload.timeframe,
-        pattern_id=payload.pattern_id,
-        min_rvol=payload.min_rvol,
+        timeframe=timeframe,
+        pattern_id=pattern_id,
+        min_rvol=min_rvol,
     )
 
-    account = payload.account_state or _load_active_account(container)
+    account = account_override or _load_active_account(container)
     profile = container.rule_profiles.get(account.rule_profile_id)
     if profile is None:
         raise HTTPException(
@@ -303,15 +345,15 @@ def evaluate_bar_close(
                 max_correlated_accounts_per_setup=1,
                 enable_rotation_queue=False,
             ),
-            clock_utc=payload.clock_utc,
+            clock_utc=clock_utc,
         )
         provenance = provenance.model_copy(update={"account_evaluation_traces": traces})
         dispatch_result = container.notification_dispatcher.dispatch(
             envelope,
             NotificationPolicy(
-                min_grade=payload.min_grade,
+                min_grade=min_grade,
                 browser_push_enabled=True,
-                slack_enabled=payload.slack_enabled,
+                slack_enabled=slack_enabled,
             ),
             deliver_live=False,
         )
@@ -364,6 +406,38 @@ def evaluate_bar_close(
         input_bars=bars,
         alert_dispatched=alert_dispatched,
         alert_preview=alert_preview,
+    )
+
+
+@router.post("/evaluate-close", response_model=EvaluateCloseResponse)
+def evaluate_bar_close(
+    payload: EvaluateCloseRequest,
+    container: ContainerDep,
+) -> EvaluateCloseResponse:
+    """Evaluate a closed intraday bar once via SetupEngine and tailor for the active account."""
+    if payload.bars is not None and len(payload.bars) > 0:
+        bars = payload.bars
+        symbol = payload.symbol
+    elif payload.fixture_id is not None:
+        bars, fixture_symbol = _load_fixture_bars(payload.fixture_id, payload.slice_len)
+        symbol = fixture_symbol if payload.symbol == "MNQ" else payload.symbol
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Either 'bars' or 'fixture_id' must be provided.",
+        )
+
+    return _evaluate_and_persist_bars(
+        container=container,
+        bars=bars,
+        symbol=symbol,
+        timeframe=payload.timeframe,
+        pattern_id=payload.pattern_id,
+        min_rvol=payload.min_rvol,
+        min_grade=payload.min_grade,
+        slack_enabled=payload.slack_enabled,
+        clock_utc=payload.clock_utc,
+        account_override=payload.account_state,
     )
 
 
@@ -496,4 +570,82 @@ def export_trade_outcomes_csv(container: ContainerDep) -> PlainTextResponse:
         content=outcomes_to_csv(outcomes),
         media_type="text/csv",
         headers={"Content-Disposition": 'attachment; filename="fastpath_outcomes.csv"'},
+    )
+
+
+@router.get("/watchman/ibkr/status", response_model=IBKRStatusResponse)
+def get_ibkr_paper_status(container: ContainerDep) -> IBKRStatusResponse:
+    """Return non-sensitive connection and HITL capability state for local IBKR Paper TWS."""
+    caps = container.ibkr_paper.get_capabilities()
+    return IBKRStatusResponse(
+        connected=caps.connection_state == "connected",
+        connection_state=caps.connection_state,
+        account_id_masked=mask_account_id(container.ibkr_paper.account_id),
+        host=container.ibkr_paper.host,
+        port=container.ibkr_paper.port,
+        can_stage_untransmitted=caps.can_draft_orders,
+        notes=caps.notes,
+    )
+
+
+@router.post("/watchman/ibkr/stage-plan", response_model=OrderTicketDraft)
+def stage_ibkr_paper_plan(
+    payload: StageIBKRPlanRequest,
+    container: ContainerDep,
+) -> OrderTicketDraft:
+    """Stage an untransmitted (transmit=False) bracket order in local IBKR Paper TWS."""
+    try:
+        return container.ibkr_paper.stage_tailored_plan(
+            payload.plan,
+            direction=payload.direction,
+            front_month_code=payload.front_month_code,
+        )
+    except HITLViolationError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except CapabilityUnsupportedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except AdapterError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
+@router.post("/watchman/ibkr/poll-close", response_model=EvaluateCloseResponse)
+def poll_ibkr_paper_close(
+    payload: PollIBKRCloseRequest,
+    container: ContainerDep,
+) -> EvaluateCloseResponse:
+    """Poll closed CME futures bars from local IBKR Paper and run the 3-stage pipeline."""
+    try:
+        bars = container.ibkr_paper.fetch_closed_bars(
+            payload.symbol,
+            timeframe=payload.timeframe,
+            bar_count=payload.bar_count,
+        )
+    except HITLViolationError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except CapabilityUnsupportedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except AdapterError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    if not bars:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="IBKR Paper returned zero historical bars for the requested contract.",
+        )
+
+    return _evaluate_and_persist_bars(
+        container=container,
+        bars=bars,
+        symbol=payload.symbol,
+        timeframe=payload.timeframe,
+        pattern_id=payload.pattern_id,
+        min_rvol=None,
+        min_grade=payload.min_grade,
+        slack_enabled=payload.slack_enabled,
+        clock_utc=bars[-1].timestamp_utc,
+        account_override=None,
     )

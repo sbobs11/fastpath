@@ -5,15 +5,18 @@ import { LiveWatchView } from "./components/LiveWatchView";
 import { ProofModal } from "./components/ProofModal";
 import {
   ApiDataSource,
+  IBKRStatusResponse,
   WatchmanFixtureId,
   evaluateBarClose,
   exportOutcomesCsv,
   fetchAnalyticsSummary,
+  fetchIbkrPaperStatus,
   fetchProofRecord,
   fetchTradeOutcomes,
   fetchWatchmanState,
   importRuleProfileYaml,
   recordTradeOutcome,
+  stageIbkrPaperPlan,
   updateActiveAccount,
 } from "./lib/apiClient";
 import {
@@ -121,6 +124,8 @@ export function App() {
   const [proofOpen, setProofOpen] = useState(false);
   const [proofRecord, setProofRecord] = useState<ProvenanceRecord | null>(null);
   const [proofError, setProofError] = useState<string | null>(null);
+  const [ibkrStatus, setIbkrStatus] = useState<IBKRStatusResponse | null>(null);
+  const [ibkrStageMessage, setIbkrStageMessage] = useState<string | null>(null);
 
   const refreshOutcomesAndAnalytics = async () => {
     const [outRes, anaRes] = await Promise.all([
@@ -134,10 +139,11 @@ export function App() {
   useEffect(() => {
     let active = true;
     async function hydrate() {
-      const [stateRes, outRes, anaRes] = await Promise.all([
+      const [stateRes, outRes, anaRes, ibkrRes] = await Promise.all([
         fetchWatchmanState(),
         fetchTradeOutcomes(),
         fetchAnalyticsSummary(),
+        fetchIbkrPaperStatus(),
       ]);
       if (!active) return;
       if (stateRes.data.rule_profiles.length > 0) {
@@ -147,6 +153,7 @@ export function App() {
       setDataSource(stateRes.source);
       setOutcomes(outRes.data);
       setAnalytics(anaRes.data);
+      setIbkrStatus(ibkrRes.data);
     }
     void hydrate();
     return () => {
@@ -395,6 +402,21 @@ export function App() {
     URL.revokeObjectURL(url);
   };
 
+  const handleStageIbkr = async () => {
+    const plan = envelope?.account_plans[0];
+    if (!plan || !envelope) return;
+    try {
+      const draft = await stageIbkrPaperPlan({
+        plan,
+        direction: envelope.setup.direction,
+        front_month_code: envelope.setup.front_month_code ?? null,
+      });
+      setIbkrStageMessage(`Staged untransmitted (${draft.draft_id})`);
+    } catch (err) {
+      setIbkrStageMessage(err instanceof Error ? err.message : "Staging failed");
+    }
+  };
+
   const remainingDaily = Math.round(
     activeProfile.max_daily_loss_usd + activeAccount.realized_daily_pnl_usd
   );
@@ -509,13 +531,25 @@ export function App() {
             heartbeatMessage={heartbeat}
             alertTimeEt={alertTimeEt}
             whyOpen={whyOpen}
+            ibkrStatus={ibkrStatus}
+            ibkrStageMessage={ibkrStageMessage}
             onTogglePause={() => setIsLive((prev) => !prev)}
             onToggleWhy={() => setWhyOpen((prev) => !prev)}
-            onBackToWatch={() => setEnvelope(null)}
+            onBackToWatch={() => {
+              setIbkrStageMessage(null);
+              setEnvelope(null);
+            }}
             onOpenProof={(proofId) => void handleOpenProof(proofId)}
             onOpenConfig={() => setActiveTab("config")}
-            onEvaluateFixture={(fid) => void handleEvaluateFixture(fid)}
-            onLogOutcome={(kind) => void handleLogOutcome(kind)}
+            onEvaluateFixture={(fid) => {
+              setIbkrStageMessage(null);
+              void handleEvaluateFixture(fid);
+            }}
+            onLogOutcome={(kind) => {
+              setIbkrStageMessage(null);
+              void handleLogOutcome(kind);
+            }}
+            onStageIbkr={() => void handleStageIbkr()}
           />
         ) : (
           <ConfigureView
@@ -530,6 +564,7 @@ export function App() {
             activeAccount={activeAccount}
             activeProfile={activeProfile}
             yamlStatus={yamlStatus}
+            ibkrStatus={ibkrStatus}
             onChangeSymbol={setSymbol}
             onChangeTimeframe={setTimeframe}
             onChangePattern={setPatternId}

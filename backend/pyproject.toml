@@ -21,6 +21,9 @@ dependencies = [
 postgres = [
     "psycopg[binary]>=3.2.0",
 ]
+ibkr = [
+    "ib-async>=1.0.3",
+]
 dev = [
     "pytest>=8.3.0",
     "pytest-asyncio>=0.25.0",
@@ -43,7 +46,7 @@ plugins = ["pydantic.mypy"]
 mypy_path = ".."
 
 [[tool.mypy.overrides]]
-module = ["litellm", "litellm.*"]
+module = ["litellm", "litellm.*", "ib_async", "ib_async.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

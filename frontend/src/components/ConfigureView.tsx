@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { IBKRStatusResponse } from "../lib/apiClient";
 import {
   AccountStage,
   AccountState,
@@ -21,6 +22,7 @@ interface ConfigureViewProps {
   activeAccount: AccountState;
   activeProfile: RuleProfile;
   yamlStatus: { message: string; isError: boolean } | null;
+  ibkrStatus?: IBKRStatusResponse | null;
   onChangeSymbol: (symbol: FuturesRootSymbol) => void;
   onChangeTimeframe: (timeframe: SetupTimeframe) => void;
   onChangePattern: (patternId: ClassicPatternId) => void;
@@ -72,6 +74,7 @@ export function ConfigureView({
   activeAccount,
   activeProfile,
   yamlStatus,
+  ibkrStatus,
   onChangeSymbol,
   onChangeTimeframe,
   onChangePattern,
@@ -460,6 +463,22 @@ export function ConfigureView({
               onChange={(ev) => setApiEnvVar(ev.target.value)}
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
             />
+          </div>
+
+          <div
+            id="cfg-ibkr-status"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950 px-3.5 py-2.5 sm:col-span-2"
+          >
+            <span className="font-medium text-slate-300">IBKR Paper Bridge</span>
+            <span
+              className={`font-mono text-xs ${
+                ibkrStatus?.connected ? "text-emerald-300" : "text-slate-400"
+              }`}
+            >
+              {ibkrStatus?.connected
+                ? `Connected (${ibkrStatus.account_id_masked} · transmit=False)`
+                : `Disconnected (local TWS port ${ibkrStatus?.port ?? 7497})`}
+            </span>
           </div>
         </div>
       </section>

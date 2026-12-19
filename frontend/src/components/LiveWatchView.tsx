@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { WatchmanFixtureId } from "../lib/apiClient";
+import { IBKRStatusResponse, WatchmanFixtureId } from "../lib/apiClient";
 import {
   AccountState,
   ClassicPatternId,
@@ -28,6 +28,8 @@ interface LiveWatchViewProps {
   heartbeatMessage: string;
   alertTimeEt: string;
   whyOpen: boolean;
+  ibkrStatus?: IBKRStatusResponse | null;
+  ibkrStageMessage?: string | null;
   onTogglePause: () => void;
   onToggleWhy: () => void;
   onBackToWatch: () => void;
@@ -35,6 +37,7 @@ interface LiveWatchViewProps {
   onOpenConfig: () => void;
   onEvaluateFixture: (fixtureId: WatchmanFixtureId) => void;
   onLogOutcome: (kind: "WIN" | "LOSS" | "SKIP") => void;
+  onStageIbkr?: () => void;
 }
 
 function getEtClockParts(): { h: number; m: number; s: number; text: string } {
@@ -242,6 +245,8 @@ export function LiveWatchView({
   heartbeatMessage,
   alertTimeEt,
   whyOpen,
+  ibkrStatus,
+  ibkrStageMessage,
   onTogglePause,
   onToggleWhy,
   onBackToWatch,
@@ -249,6 +254,7 @@ export function LiveWatchView({
   onOpenConfig,
   onEvaluateFixture,
   onLogOutcome,
+  onStageIbkr,
 }: LiveWatchViewProps) {
   const [clock, setClock] = useState(() => getEtClockParts());
   const [copied, setCopied] = useState(false);
@@ -542,6 +548,17 @@ export function LiveWatchView({
               >
                 {copied ? "Copied" : "Copy Bracket"}
               </button>
+              {ibkrStatus?.can_stage_untransmitted && onStageIbkr ? (
+                <button
+                  id="btn-stage-ibkr"
+                  type="button"
+                  disabled={!actionable}
+                  onClick={onStageIbkr}
+                  className="rounded-lg border border-sky-500/70 bg-sky-500/15 px-3 py-2 text-xs font-medium text-sky-200 hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {ibkrStageMessage ?? "Stage to IBKR Paper"}
+                </button>
+              ) : null}
               <button
                 id="btn-log-win"
                 type="button"
