@@ -5,11 +5,11 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select
 
@@ -23,11 +23,17 @@ from backend.api.routes import AppContainer, get_container
 from backend.core.account_evaluator import (
     RuleProfileSanitizationError,
     advance_rotation_timestamps,
+    compute_remaining_drawdown_usd,
+    derive_account_stage,
     parse_rule_profile_yaml,
+    update_active_position_from_bars,
 )
 from backend.core.analytics import compute_analytics_summary, outcomes_to_csv
+from backend.core.chart_renderer import render_annotated_setup_png
+from backend.core.patterns import detect_pattern
 from backend.core.schemas import (
     AccountState,
+    ActivePositionState,
     AnalyticsSummary,
     ClassicPatternId,
     ConnectionState,
@@ -66,6 +72,8 @@ _ALLOWED_FIXTURE_IDS: frozenset[str] = frozenset(
         "nq_5m_wide_atr_downshift",
         "mnq_5m_vwap_reclaim",
         "mnq_5m_bull_flag",
+        "mnq_5m_opening_drive_high_vol",
+        "mnq_5m_fair_price_reversion",
     }
 )
 
@@ -101,6 +109,7 @@ class EvaluateCloseRequest(BaseModel):
     min_rvol: float | None = Field(default=None, ge=0.0)
     min_grade: SetupGrade = "A"
     slack_enabled: bool = False
+    unexpected_news_repricing: bool = False
     fixture_id: str | None = None
     slice_len: int | None = Field(default=None, ge=1, le=500)
     bars: list[OHLCVBar] | None = None
@@ -149,6 +158,21 @@ class RecordOutcomeRequest(BaseModel):
     adherence_tags: list[str] = Field(default_factory=list)
     notes: str | None = None
     broker_execution_id: str | None = None
+
+
+class OpenPositionRequest(BaseModel):
+    """Request DTO to record a manually taken in-flight position on an account."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    plan: TailoredOrderPlan
+    proof_id: str = Field(min_length=1)
+    pattern_id: ClassicPatternId
+    setup_grade: SetupGrade
+    predicted_probability: float = Field(default=0.70, ge=0.0, le=1.0)
+    symbol: FuturesRootSymbol
+    direction: Literal["long", "short"]
+    opened_at_utc: datetime | None = None
 
 
 class IBKRStatusResponse(BaseModel):
@@ -224,6 +248,8 @@ def _load_fixture_bars(
     symbol: FuturesRootSymbol = payload["symbol"]
     if slice_len is not None:
         bars = bars[:slice_len]
+    elif fixture_id == "mnq_5m_opening_drive_high_vol":
+        bars = bars[:3]
     elif len(bars) > 8:
         bars = bars[:8]
     return bars, symbol
@@ -335,6 +361,7 @@ def _evaluate_and_persist_bars(
     clock_utc: datetime | None,
     account_override: AccountState | None,
     routing_policy_override: PortfolioRoutingPolicy | None = None,
+    unexpected_news_repricing: bool = False,
 ) -> EvaluateCloseResponse:
     resolved_clock = clock_utc or bars[-1].timestamp_utc
     setup, provenance = container.setup_engine.evaluate_bar_close(
@@ -344,6 +371,7 @@ def _evaluate_and_persist_bars(
         timeframe=timeframe,
         pattern_id=pattern_id,
         min_rvol=min_rvol,
+        unexpected_news_repricing=unexpected_news_repricing,
     )
 
     active_policy = routing_policy_override or container.routing_policy
@@ -369,6 +397,16 @@ def _evaluate_and_persist_bars(
             eval_pairs = [(active_profile, active_account)]
     else:
         eval_pairs = [(active_profile, active_account)]
+
+    # Sync any in-flight positions against incoming closed bars before routing new setups.
+    synced_accounts: list[AccountState] = []
+    updated_pairs: list[tuple[RuleProfile, AccountState]] = []
+    for prof, acc in eval_pairs:
+        synced = update_active_position_from_bars(acc, prof, bars, symbol)
+        if synced != acc:
+            synced_accounts.append(synced)
+        updated_pairs.append((prof, synced))
+    eval_pairs = updated_pairs
 
     effective_policy = (
         active_policy
@@ -411,6 +449,14 @@ def _evaluate_and_persist_bars(
         alert_dispatched = dispatch_result.qualified
         alert_preview = dispatch_result.preview_text
 
+    # Combine synced in-flight account updates and rotation timestamp updates for persistence.
+    accounts_to_persist: dict[str, AccountState] = {}
+    if account_override is None:
+        for acc in synced_accounts:
+            accounts_to_persist[acc.account_id] = acc
+        for acc in rotated_accounts:
+            accounts_to_persist[acc.account_id] = acc
+
     now = datetime.now(UTC)
     with container.session_factory() as session:
         session.merge(
@@ -447,18 +493,18 @@ def _evaluate_and_persist_bars(
                         payload_json=plan.model_dump_json(),
                     )
                 )
-            for updated_acc in rotated_accounts:
-                session.merge(
-                    AccountStateRow(
-                        account_id=updated_acc.account_id,
-                        rule_profile_id=updated_acc.rule_profile_id,
-                        account_stage=updated_acc.account_stage,
-                        enabled_for_scanning=updated_acc.enabled_for_scanning,
-                        priority_rank=updated_acc.priority_rank,
-                        updated_at_utc=now,
-                        payload_json=updated_acc.model_dump_json(),
-                    )
+        for updated_acc in accounts_to_persist.values():
+            session.merge(
+                AccountStateRow(
+                    account_id=updated_acc.account_id,
+                    rule_profile_id=updated_acc.rule_profile_id,
+                    account_stage=updated_acc.account_stage,
+                    enabled_for_scanning=updated_acc.enabled_for_scanning,
+                    priority_rank=updated_acc.priority_rank,
+                    updated_at_utc=now,
+                    payload_json=updated_acc.model_dump_json(),
                 )
+            )
         session.commit()
 
     heartbeat_message = setup.thesis_summary if setup is not None else provenance.stage0_trace
@@ -503,7 +549,81 @@ def evaluate_bar_close(
         clock_utc=payload.clock_utc,
         account_override=payload.account_state,
         routing_policy_override=payload.routing_policy,
+        unexpected_news_repricing=payload.unexpected_news_repricing,
     )
+
+
+@router.post("/watchman/positions/open", response_model=AccountState)
+def open_active_position(
+    payload: OpenPositionRequest,
+    container: ContainerDep,
+) -> AccountState:
+    """Record a manually taken TailoredOrderPlan as an in-flight position on its account."""
+    plan = payload.plan
+    if plan.recommended_contracts < 1 or plan.routing_decision not in {
+        "EXECUTE_MANUAL",
+        "DOWNSIZED_FOR_STATE",
+    }:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only actionable plans with recommended_contracts >= 1 can be opened.",
+        )
+
+    now = datetime.now(UTC)
+    opened_at = payload.opened_at_utc or now
+    with container.session_factory() as session:
+        acc_row = session.get(AccountStateRow, plan.account_id)
+        if acc_row is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Account '{plan.account_id}' not found.",
+            )
+        acc = AccountState.model_validate_json(acc_row.payload_json)
+        profile = container.rule_profiles.get(acc.rule_profile_id)
+        eff_open = max(
+            acc.open_positions_count,
+            1 if acc.active_position is not None else 0,
+        )
+        max_pos = profile.max_concurrent_positions if profile is not None else 1
+        if eff_open >= max_pos:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Account '{acc.label}' already has {eff_open}/{max_pos} open position(s).",
+            )
+
+        active_pos = ActivePositionState(
+            plan_id=plan.plan_id,
+            setup_id=plan.setup_id,
+            proof_id=payload.proof_id,
+            pattern_id=payload.pattern_id,
+            setup_grade=payload.setup_grade,
+            predicted_probability=payload.predicted_probability,
+            symbol=payload.symbol,
+            execution_symbol=plan.execution_symbol,
+            direction=payload.direction,
+            contracts=plan.recommended_contracts,
+            entry_price=plan.entry_price,
+            stop_loss_price=plan.stop_loss_price,
+            take_profit_price=plan.take_profit_price,
+            applied_r_multiple=plan.applied_r_multiple,
+            dollar_risk_usd=plan.dollar_risk_usd,
+            projected_reward_usd=plan.projected_reward_usd,
+            opened_at_utc=opened_at,
+            peak_favorable_price=plan.entry_price,
+            peak_unrealized_pnl_usd=0.0,
+            current_unrealized_pnl_usd=0.0,
+            bracket_hit_status="OPEN",
+        )
+        updated_acc = acc.model_copy(
+            update={
+                "active_position": active_pos,
+                "open_positions_count": eff_open + 1,
+            }
+        )
+        acc_row.updated_at_utc = now
+        acc_row.payload_json = updated_acc.model_dump_json()
+        session.commit()
+    return updated_acc
 
 
 @router.get("/proof/{proof_id}", response_model=ProvenanceRecord)
@@ -517,6 +637,46 @@ def get_proof_record(proof_id: str, container: ContainerDep) -> ProvenanceRecord
                 detail=f"Proof record '{proof_id}' not found.",
             )
         return ProvenanceRecord.model_validate_json(row.payload_json)
+
+
+@router.get("/proof/{proof_id}/chart.png")
+def get_proof_chart_png(proof_id: str, container: ContainerDep) -> Response:
+    """Render the annotated Stage 2 candlestick PNG for a stored ProvenanceRecord."""
+    with container.session_factory() as session:
+        row = session.get(ProvenanceRow, proof_id)
+        if row is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Proof record '{proof_id}' not found.",
+            )
+        record = ProvenanceRecord.model_validate_json(row.payload_json)
+
+    tf: SetupTimeframe = (
+        record.timeframe if record.timeframe in {"1m", "5m", "15m"} else "5m"  # type: ignore[assignment]
+    )
+    det = detect_pattern(
+        record.input_bars,
+        symbol=record.symbol,
+        timeframe=tf,
+        pattern_id=record.pattern_id,
+    )
+    direction_sign = 1.0 if det.direction != "short" else -1.0
+    ref_target = round(
+        det.reference_entry_price + direction_sign * max(det.stop_distance_points, 1.0) * 1.52,
+        4,
+    )
+    png_bytes, _sha = render_annotated_setup_png(
+        record.input_bars,
+        symbol=record.symbol,
+        timeframe=record.timeframe,
+        pattern_id=record.pattern_id,
+        direction=det.direction,
+        entry_price=det.reference_entry_price,
+        stop_loss_price=det.structural_stop_price,
+        take_profit_price=ref_target,
+        htf_context=det.htf_context,
+    )
+    return Response(content=png_bytes, media_type="image/png")
 
 
 @router.post("/watchman/outcomes", response_model=TradeOutcome)
@@ -574,19 +734,68 @@ def record_trade_outcome(
             next_daily = round(acc.realized_daily_pnl_usd + outcome.realized_pnl_usd, 2)
             next_balance = max(1.0, round(acc.current_balance_usd + outcome.realized_pnl_usd, 2))
             next_hwm = max(acc.high_water_mark_usd, next_balance)
-            max_dd = profile.max_trailing_drawdown_usd if profile else 2000.0
             max_daily = profile.max_daily_loss_usd if profile else 1000.0
-            raw_floor = next_hwm - (max_dd if max_dd is not None else 2000.0)
-            updated_acc = acc.model_copy(
+            next_open = (
+                max(0, acc.open_positions_count - 1)
+                if acc.active_position is not None
+                else acc.open_positions_count
+            )
+            next_unrl = 0.0 if next_open == 0 else acc.unrealized_open_pnl_usd
+
+            if outcome.status == "TAKEN_LOSS":
+                next_streak = acc.consecutive_losses_today + 1
+            elif outcome.status == "TAKEN_WIN":
+                next_streak = 0
+            else:
+                next_streak = acc.consecutive_losses_today
+
+            next_win_days = acc.qualifying_winning_days
+            if (
+                profile is not None
+                and acc.realized_daily_pnl_usd < profile.min_winning_day_profit_usd <= next_daily
+            ):
+                next_win_days += 1
+
+            next_rem_target = acc.remaining_to_target_usd
+            if profile is not None and profile.profit_target_usd is not None:
+                next_rem_target = round(
+                    max(
+                        0.0,
+                        (profile.starting_equity_usd + profile.profit_target_usd) - next_balance,
+                    ),
+                    2,
+                )
+
+            interim_acc = acc.model_copy(
                 update={
                     "current_balance_usd": next_balance,
                     "high_water_mark_usd": next_hwm,
                     "realized_daily_pnl_usd": next_daily,
+                    "unrealized_open_pnl_usd": next_unrl,
+                    "open_positions_count": next_open,
+                    "active_position": None,
                     "remaining_daily_loss_usd": round(max_daily + next_daily, 2),
-                    "distance_to_drawdown_floor_usd": round(next_balance - raw_floor, 2),
+                    "remaining_to_target_usd": next_rem_target,
                     "trades_taken_today": acc.trades_taken_today + 1,
+                    "consecutive_losses_today": next_streak,
+                    "qualifying_winning_days": next_win_days,
                 }
             )
+            if profile is not None:
+                next_dd_left = compute_remaining_drawdown_usd(profile, interim_acc)
+                next_stage = derive_account_stage(profile, interim_acc, next_dd_left)
+            else:
+                raw_floor = next_hwm - 2000.0
+                next_dd_left = round(next_balance - raw_floor, 2)
+                next_stage = acc.account_stage
+
+            updated_acc = interim_acc.model_copy(
+                update={
+                    "distance_to_drawdown_floor_usd": next_dd_left,
+                    "account_stage": next_stage,
+                }
+            )
+            acc_row.account_stage = updated_acc.account_stage
             acc_row.updated_at_utc = now
             acc_row.payload_json = updated_acc.model_dump_json()
         session.commit()

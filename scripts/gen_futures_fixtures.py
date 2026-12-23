@@ -115,6 +115,36 @@ def build_fixtures() -> dict[str, dict[str, Any]]:
         (48.0, 53.0, 45.0, 51.0, 4900.0),
     )
 
+    mnq_opening_drive_high_vol_offsets: tuple[tuple[float, float, float, float, float], ...] = (
+        (1.0, 33.0, 1.0, 30.0, 6200.0),
+        (30.0, 38.0, 27.0, 35.0, 5400.0),
+        (35.0, 49.0, 34.0, 47.0, 7400.0),
+        (47.0, 54.0, 44.0, 51.0, 5600.0),
+        (51.0, 58.0, 48.0, 55.0, 5100.0),
+        (55.0, 62.0, 52.0, 60.0, 4900.0),
+        (60.0, 66.0, 57.0, 64.0, 4700.0),
+        (64.0, 71.0, 61.0, 69.0, 4800.0),
+        (69.0, 76.0, 66.0, 74.0, 4600.0),
+        (74.0, 81.0, 71.0, 79.0, 4500.0),
+        (79.0, 85.0, 76.0, 83.0, 4300.0),
+        (83.0, 88.0, 80.0, 86.0, 4200.0),
+    )
+
+    mnq_fair_price_reversion_offsets: tuple[tuple[float, float, float, float, float], ...] = (
+        (0.0, 14.0, -4.0, 10.0, 4200.0),
+        (10.0, 26.0, 9.0, 24.0, 3900.0),
+        (24.0, 36.0, 23.0, 34.0, 4100.0),
+        (34.0, 42.0, 30.0, 39.0, 4400.0),
+        (39.0, 44.0, 31.0, 41.0, 3800.0),
+        (41.0, 43.0, 30.0, 33.0, 3700.0),
+        (33.0, 38.0, 32.0, 35.0, 3600.0),
+        (35.0, 36.0, 25.0, 26.0, 5800.0),
+        (26.0, 28.0, 20.0, 21.0, 5100.0),
+        (21.0, 23.0, 14.0, 15.0, 4900.0),
+        (15.0, 17.0, 7.0, 8.0, 4700.0),
+        (8.0, 10.0, 0.0, 2.0, 4600.0),
+    )
+
     specs: list[tuple[str, FuturesRootSymbol, str, float, float, float, Sequence[tuple[float, float, float, float, float]]]] = [
         (
             "mnq_5m_orb_clean.json",
@@ -160,6 +190,24 @@ def build_fixtures() -> dict[str, dict[str, Any]]:
             21456.0,
             21428.0,
             mnq_bull_flag_offsets,
+        ),
+        (
+            "mnq_5m_opening_drive_high_vol.json",
+            "MNQ",
+            "12 closed 5m RTH MNQ bars opening with a 32-pt bullish drive candle triggering 50/76 expanded bracket on bar 3.",
+            21430.0,
+            21479.0,
+            21431.0,
+            mnq_opening_drive_high_vol_offsets,
+        ),
+        (
+            "mnq_5m_fair_price_reversion.json",
+            "MNQ",
+            "12 closed 5m RTH MNQ bars extending +44 pts above 21430.0 open anchor before bearish displacement + BOS on bar 8.",
+            21430.0,
+            21466.0,
+            21426.0,
+            mnq_fair_price_reversion_offsets,
         ),
     ]
 

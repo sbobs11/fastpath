@@ -187,6 +187,8 @@ export function ConfigureView({
               <option value="orb_15m">15m ORB Breakout</option>
               <option value="vwap_reclaim">VWAP Reclaim</option>
               <option value="bull_flag">Bull Flag Continuation</option>
+              <option value="opening_drive_bos">Opening Drive BOS (25/38 · 50/76)</option>
+              <option value="fair_price_reversion">Fair Price Anchor Reversion</option>
             </select>
           </div>
 
@@ -571,6 +573,14 @@ export function ConfigureView({
                   />
                   <span className="truncate font-medium text-slate-100">{acc.label}</span>
                   <span className="font-mono text-[11px] text-slate-500">#{acc.priority_rank}</span>
+                  <span className="font-mono text-[11px] text-slate-400">
+                    {acc.trades_taken_today}t · {acc.consecutive_losses_today ?? 0}L
+                  </span>
+                  {acc.active_position ? (
+                    <span className="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] text-sky-300">
+                      {acc.active_position.bracket_hit_status}
+                    </span>
+                  ) : null}
                 </label>
                 <div className="flex items-center gap-2">
                   <select
@@ -658,6 +668,9 @@ export function ConfigureView({
                   fx_usd_to_cad_display: activeAccount.fx_usd_to_cad_display,
                   open_positions_count: 0,
                   trades_taken_today: 0,
+                  auto_lifecycle_stage: true,
+                  consecutive_losses_today: 0,
+                  qualifying_winning_days: 0,
                 });
                 setNewAccLabel("");
                 setNewAccStage("EVAL_FRESH");

@@ -63,15 +63,31 @@ def _offline_evaluate(
     result: ORBDetectionResult,
     driver_label: str,
     started_at: float,
+    *,
+    pattern_id: ClassicPatternId = "orb_15m",
+    unexpected_news_repricing: bool = False,
 ) -> DecisionBatchResult:
     last = bars[-1]
     bar_range = max(last.high - last.low, 0.25)
     if result.direction == "short":
         rejection_wick_ratio = (min(last.open, last.close) - last.low) / bar_range
+    else:
+        rejection_wick_ratio = (last.high - max(last.open, last.close)) / bar_range
+
+    if pattern_id == "fair_price_reversion":
+        anchor = result.htf_context.fair_price_anchor
+        if anchor is not None:
+            anchor_aligned = (
+                last.close > anchor if result.direction == "short" else last.close < anchor
+            )
+        else:
+            anchor_aligned = True
+        vwap_aligned = anchor_aligned
+        htf_aligned = not unexpected_news_repricing
+    elif result.direction == "short":
         vwap_aligned = last.close < result.vwap
         htf_aligned = result.htf_context.trend_15m == "short"
     else:
-        rejection_wick_ratio = (last.high - max(last.open, last.close)) / bar_range
         vwap_aligned = last.close > result.vwap
         htf_aligned = result.htf_context.trend_15m in {"long", "neutral"}
 
@@ -84,6 +100,10 @@ def _offline_evaluate(
         + (0.12 if htf_aligned else -0.10)
         + (0.08 if result.rvol >= 1.4 else -0.06)
     )
+    if unexpected_news_repricing and pattern_id == "fair_price_reversion":
+        news_drift_safe_prob = 0.08
+    else:
+        news_drift_safe_prob = 0.92
 
     if result.regime_tag == "high_volatility":
         option_probs = {"trend_expansion": 0.28, "range_chop": 0.12, "high_volatility": 0.60}
@@ -96,31 +116,41 @@ def _offline_evaluate(
         selected = "range_chop"
 
     elapsed_ms = round((time.perf_counter() - started_at) * 1000.0, 3)
+    answers = [
+        DecisionAnswer(
+            question_id="q_wick_trap",
+            kind="noul",
+            probability_true=wick_trap_prob,
+            confidence=_clamp_prob(1.0 - abs(wick_trap_prob - 0.5)),
+        ),
+        DecisionAnswer(
+            question_id="q_trend_aligned",
+            kind="noul",
+            probability_true=trend_aligned_prob,
+            confidence=_clamp_prob(trend_aligned_prob),
+        ),
+        DecisionAnswer(
+            question_id="q_regime",
+            kind="choice",
+            selected_option=selected,
+            option_probabilities=option_probs,
+            confidence=option_probs[selected],
+        ),
+    ]
+    if unexpected_news_repricing and pattern_id == "fair_price_reversion":
+        answers.append(
+            DecisionAnswer(
+                question_id="q_news_drift_safe",
+                kind="noul",
+                probability_true=news_drift_safe_prob,
+                confidence=0.92,
+            )
+        )
     return DecisionBatchResult(
         provider_used=driver_label,
         latency_ms=elapsed_ms,
         input_tokens=0,
-        answers=[
-            DecisionAnswer(
-                question_id="q_wick_trap",
-                kind="noul",
-                probability_true=wick_trap_prob,
-                confidence=_clamp_prob(1.0 - abs(wick_trap_prob - 0.5)),
-            ),
-            DecisionAnswer(
-                question_id="q_trend_aligned",
-                kind="noul",
-                probability_true=trend_aligned_prob,
-                confidence=_clamp_prob(trend_aligned_prob),
-            ),
-            DecisionAnswer(
-                question_id="q_regime",
-                kind="choice",
-                selected_option=selected,
-                option_probabilities=option_probs,
-                confidence=option_probs[selected],
-            ),
-        ],
+        answers=answers,
     )
 
 
@@ -148,19 +178,44 @@ class DecisionEngine:
         symbol: FuturesRootSymbol,
         pattern_id: ClassicPatternId,
         driver_override: DecisionDriverName | None = None,
+        unexpected_news_repricing: bool = False,
     ) -> DecisionBatchResult:
         """Run Stage 1 triage returning calibrated probabilities; degrades gracefully offline."""
         started = time.perf_counter()
         active_driver: DecisionDriverName = driver_override or self.driver
         questions = build_setup_questions(result, symbol, pattern_id)
 
+        if unexpected_news_repricing and pattern_id == "fair_price_reversion":
+            return _offline_evaluate(
+                bars,
+                result,
+                "news_drift_veto",
+                started,
+                pattern_id=pattern_id,
+                unexpected_news_repricing=True,
+            )
+
         if active_driver == "offline_deterministic":
-            return _offline_evaluate(bars, result, "offline_deterministic", started)
+            return _offline_evaluate(
+                bars,
+                result,
+                "offline_deterministic",
+                started,
+                pattern_id=pattern_id,
+                unexpected_news_repricing=unexpected_news_repricing,
+            )
 
         api_key = os.environ.get(self.api_key_env_var, "")
         if self._http_caller is None or (active_driver != "neohorse_local" and not api_key):
             fallback_label = f"{active_driver}:offline_fallback"
-            return _offline_evaluate(bars, result, fallback_label, started)
+            return _offline_evaluate(
+                bars,
+                result,
+                fallback_label,
+                started,
+                pattern_id=pattern_id,
+                unexpected_news_repricing=unexpected_news_repricing,
+            )
 
         endpoint = (
             f"{self.local_base_url}/chat/completions"
@@ -220,7 +275,14 @@ class DecisionEngine:
         except Exception:
             pass
 
-        return _offline_evaluate(bars, result, f"{active_driver}:fallback", started)
+        return _offline_evaluate(
+            bars,
+            result,
+            f"{active_driver}:fallback",
+            started,
+            pattern_id=pattern_id,
+            unexpected_news_repricing=unexpected_news_repricing,
+        )
 
 
 def should_veto_setup(
@@ -231,6 +293,20 @@ def should_veto_setup(
 ) -> tuple[bool, str]:
     """Return (True, reason) when Stage 1 System-1 probabilities veto Stage 2 escalation."""
     by_id = {ans.question_id: ans for ans in batch.answers}
+    news_safe = by_id.get("q_news_drift_safe")
+    if (
+        news_safe is not None
+        and news_safe.probability_true is not None
+        and news_safe.probability_true < 0.50
+    ):
+        return (
+            True,
+            (
+                "Stage 1 veto: unexpected_news_repricing=True — unscheduled shock news "
+                "permanently shifts fair price; mean-reversion fade blocked."
+            ),
+        )
+
     wick = by_id.get("q_wick_trap")
     if (
         wick is not None

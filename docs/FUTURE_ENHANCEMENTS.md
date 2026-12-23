@@ -11,7 +11,7 @@ This document is the running backlog of capabilities phased past the initial V1 
 
 - **Capability Summary:** Simultaneously map a **single account-agnostic `TradeSetup`** across `N` active prop and personal accounts (`Topstep`, `My Funded Futures`, `Bulenox`, `FTMO`, `IBKR Paper`) without blind copy-trading. Outputs a tailored `TailoredOrderPlan` per account based on lifecycle stage (`EVAL_FRESH`, `EVAL_NEAR_TARGET` consistency-cap protection, `FUNDED_NEAR_FLOOR`, `FUNDED_BUILDING_BUFFER`, `FUNDED_PAYOUT_READY`), enforces portfolio-wide correlated-risk caps (`max_correlated_accounts_per_setup`, `max_portfolio_dollar_risk_usd`), and maintains an **Account Rotation / Priority Queue** to decouple losing streaks across sequential intraday setups.
 - **Why Phased After V1:** Validates single-account setup quality, prop YAML guardrails, and calm Verdict Watchman UX first before enabling multi-account matrix CRUD and portfolio rotation rules.
-- **Architectural Seam Preserved Now (Locked in Slice 0):** `SetupEngine` emits pure `TradeSetup` (zero qty/dollars/firm rules), `RuleProfile` + `AccountState` are decoupled, `AccountEvaluator.evaluate_portfolio(...)` always accepts `accounts: Sequence[tuple[RuleProfile, AccountState]]` and returns `list[TailoredOrderPlan]`, `PortfolioRoutingPolicy` is passed explicitly (`mode="single_active"` in V1), and the `accounts` / `tailored_order_plans` (1-to-N FK) DB tables ship in Slice 0.
+- **Status (Implemented in Slice 4+):** Multi-account `1 -> N` routing, `PortfolioRoutingPolicy` (`max_correlated_accounts_per_setup`, `max_portfolio_dollar_risk_usd`, `enable_rotation_queue`), automatic `account_stage` lifecycle transitions (`derive_account_stage`), stage-gated setup grade suitability (`SKIP_SETUP_GRADE_FOR_STAGE`), and in-flight active position bar watching (`update_active_position_from_bars` with intraday-trailing HWM ratchet and bracket hit detection) are active in the Watchman backend and UI.
 
 ---
 
@@ -96,3 +96,39 @@ This document is the running backlog of capabilities phased past the initial V1 
   4. Isolated local execution daemon with atomic exchange-side OCO brackets and an instant web/Slack kill switch.
 - **Why Deferred Post-MVP:** Explicitly prohibited by current repository HITL governance (`AGENTS.md` and `.agents/rules/hitl-safety.md`) and incompatible with major futures prop-firm cloud-automation bans.
 - **Architectural Seam Preserved Now:** Strict AST-enforced separation prevents any live order method from entering the research, pattern, or AI codebase.
+
+---
+
+## JJ Simon Prop-Quant Corpus — Future Considerations (Tier 3 Backlog)
+
+Insights synthesized from JJ Simon's 78-video prop-trading corpus (`~/Work/yt-kb/workspaces/jj-simon/`) beyond the Tier 1 guardrails and Tier 2 Fair Price / Displacement BOS / Volatility Bracket additions shipped in Watchman.
+
+## 14. Discrete Prop-Challenge Boundary & Risk-of-Ruin Simulator (`./fastpath simulate-challenge`)
+
+- **Capability Summary:** Run 50–1,000 discrete evaluation challenges against historical/logged `TradeSetup` streams under exact `RuleProfile` boundary conditions (`intraday_unrealized`, `eod_realized`, `static`, daily loss limits, consistency caps, and profit targets) instead of linear equity curves. Report true **Challenge Pass Rate %**, **Acquisition Cost per Funded Account** (`Fee / PassRate`), **Challenge Expected Value** (`(PassRate * PayoutEV) - Fee`), cost-per-dollar-of-drawdown check (`< $0.50` per `$1` DD), and **Binomial Risk of Ruin** (`(1 - PayoutProb)^N < 0.5%`).
+- **Why Deferred:** Depends on accumulating 250–500+ logged outcomes / historical replay bars across the Stage 0 Fair Price and ORB detectors first so simulated pass rates reflect real execution slippage rather than toy priors.
+- **Architectural Seam Preserved Now:** `SetupEngine.evaluate_bar_close(bars[:t], clock_utc)` is pure and stateless, `compute_drawdown_floor_usd` / `compute_remaining_drawdown_usd` centralize all drawdown boundary math, and `./fastpath` already exposes `batch-score` and `analytics` JSON pipelines.
+
+## 15. Payout Harvesting, Winning-Day Micro-Scalp Mode & Multi-Firm Exposure Tracker
+
+- **Capability Summary:** Add a dedicated `WINNING_DAY_MICRO_SCALP` plan mode (e.g., `1 MNQ` targeting `+$150–$200` on quiet days to satisfy Topstep's `5 x $150+` winning-day requirement without risking accumulated buffer), an automated **50% payout harvest / 50% retained buffer** calculator, a portfolio **`0.9x` sim-funded lifetime payout expectation KPI**, and horizontal diversification alerts flagging `> 3–5` accounts concentrated at a single firm (plus forced live-migration risk notes across `5–15` firms).
+- **Why Deferred:** Current Watchman focuses on evaluation/funded routing and qualifying-day counting; payout workflow calculators belong once multi-firm funded balances are tracked continuously.
+- **Architectural Seam Preserved Now:** `RuleProfile` already carries `min_winning_days_for_payout`, `min_winning_day_profit_usd`, and `funded_payout_buffer_usd`; `AccountState` already tracks `qualifying_winning_days` and auto-transitions to `FUNDED_PAYOUT_READY`.
+
+## 16. Scheduled vs. Unscheduled Macro Catalyst Classifier & Session-Transition Breakeven Guard
+
+- **Capability Summary:** Upgrade the manual `unexpected_news_repricing` toggle into an automated economic-calendar classifier that (a) arms the `08:29 ET` pre-news Fair Price anchor after compliance blackouts clear when scheduled `CPI`/`PPI`/`NFP` prints align with forecast, (b) automatically vetoes mean-reversion fades on unscheduled geopolitical/headline shocks, and (c) fires **Session-Transition Breakeven Alerts** when an active position is carried across `09:30 ET`, `18:00 ET`, or `20:00 ET` session opens.
+- **Why Deferred:** Automated actual-vs-forecast classification requires a licensed macro news/calendar API dependency and reliable headline timestamps.
+- **Architectural Seam Preserved Now:** Stage 0 accepts `ScheduledCatalystWindow[]`, Stage 1 `DecisionEngine` already enforces `unexpected_news_repricing=True` (`q_news_drift_safe`) to short-circuit `fair_price_reversion` at `0` Stage 2 tokens, and `ActivePositionState` tracks live open positions across bar timestamps.
+
+## 17. Read-Only Prop Broker Sync Bridges & Eval Tilt Containment Policy
+
+- **Capability Summary:** Add read-only account equity, fill, and tick-level MFE sync (plus CSV blotter import) for **TopstepX/ProjectX**, **Tradovate**, and **Rithmic** so `intraday_unrealized` trailing HWM ratchets capture intra-bar wicks between `5m` closes without manual `Taken`/`Won`/`Lost` clicks. Pair with an optional **Eval Tilt Containment** portfolio policy that strictly locks funded accounts after 2 consecutive losses while optionally permitting residual discretionary risk only on low-fee fresh evaluations.
+- **Why Deferred:** Live read-only firm APIs carry monthly data/subscription fees and vendor auth setup; manual `Taken`/`Won`/`Lost` + bar-close MFE watching covers local-first workflows today.
+- **Architectural Seam Preserved Now:** `BrokerAdapter` enforces strict read-only + `NON_EXECUTING_DRAFT` capabilities (`can_read_positions`), and `RuleProfile.max_consecutive_losses_per_day` already operates independently per account so funded profiles can enforce `2` losses while eval profiles configure their own limits.
+
+## 18. Multi-Asset Prop Extensions — Static-DD Crypto Perps & Opening Correlated-Pair Spread Divergence
+
+- **Capability Summary:** Extend FastPath's futures core to (a) perpetual crypto prop-firm profiles (e.g., Vest Markets static-drawdown math, fee drag modeling noting lower ~1.13x–1.2x baseline ROI vs. ~3.5x on 50K futures) for `>$20k` bankroll diversification, and (b) `09:30–10:00 ET` cross-asset spread divergence detectors pairing correlated leaders/laggards (`NQ` vs. `NVDA`, `BTC` vs. `ETH`).
+- **Why Deferred:** Focusing on 50K CME Equity Index futures (`MNQ`, `NQ`, `MES`, `ES`) avoids multi-asset feed synchronization and perpetual funding-rate math during core validation.
+- **Architectural Seam Preserved Now:** `compute_drawdown_floor_usd` natively implements `"static"` drawdown floors without trailing HWM drift, and `MarketContextPayload` carries `asset_class` (`"crypto"`, `"equity"`, `"futures"`).

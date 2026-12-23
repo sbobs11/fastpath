@@ -1,0 +1,27 @@
+profile_id: "prop_jjsimon_50k_eval"
+firm_name: "Topstep / EOD 50K"
+display_name: "JJ Simon 50K Eval (1.5R Pass-Speed)"
+profile_type: "prop_firm_guardrails"
+platform_target: "topstepx"
+account_currency: "USD"
+starting_equity_usd: 50000.0
+trailing_drawdown_mode: "eod_realized"
+max_trailing_drawdown_usd: 2000.0
+max_daily_loss_usd: 1000.0
+daily_loss_mode: "soft_daily_pause"
+profit_target_usd: 3000.0
+consistency_cap_pct: 50.0
+default_risk_per_trade_usd: 500.0
+eval_target_r_multiple: 1.5
+min_reward_to_risk: 1.2
+min_contracts: 1
+max_micro_contracts: 15
+max_mini_contracts: 2
+max_concurrent_positions: 1
+session_cutoff_time_et: "11:00"
+max_trades_per_day: 4
+max_consecutive_losses_per_day: 2
+near_target_threshold_usd: 500.0
+mandatory_flatten_time_et: "16:45"
+news_blackout_minutes: 5
+execution_constraint: "hitl_manual_only"

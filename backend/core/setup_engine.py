@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import uuid4
 
 from backend.ai.bear_critique import BearCritiqueEngine
@@ -42,15 +42,23 @@ class SetupEngine:
         timeframe: SetupTimeframe = "5m",
         pattern_id: ClassicPatternId = "orb_15m",
         min_rvol: float | None = None,
+        unexpected_news_repricing: bool = False,
     ) -> tuple[TradeSetup | None, ProvenanceRecord]:
         """Run Stage 0 -> Stage 1 veto -> Stage 2 critique with zero account sizing fields."""
         proof_id = f"prf-{uuid4().hex[:12]}"
         if not bars:
             raise ValueError("At least one OHLCVBar is required to evaluate a bar close.")
 
-        resolved_min_rvol = (
-            min_rvol if min_rvol is not None else (1.3 if pattern_id == "orb_15m" else 1.2)
+        default_rvol = (
+            1.3
+            if pattern_id == "orb_15m"
+            else 1.1
+            if pattern_id == "opening_drive_bos"
+            else 1.0
+            if pattern_id == "fair_price_reversion"
+            else 1.2
         )
+        resolved_min_rvol = min_rvol if min_rvol is not None else default_rvol
         result = detect_pattern(
             bars,
             symbol=symbol,
@@ -86,6 +94,7 @@ class SetupEngine:
             result,
             symbol=symbol,
             pattern_id=pattern_id,
+            unexpected_news_repricing=unexpected_news_repricing,
         )
         vetoed, veto_reason = should_veto_setup(stage1)
         if vetoed:
@@ -104,13 +113,14 @@ class SetupEngine:
             )
             return None, provenance
 
-        # Stage 2 adversarial Bear Critique runs ONLY on Stage-1-cleared setups.
+        # Stage 2 adversarial Bear Critique + annotated chart PNG runs ONLY on cleared setups.
         critique = self.bear_critique_engine.critique(
             symbol=symbol,
             timeframe=timeframe,
             pattern_id=pattern_id,
             result=result,
             stage1=stage1,
+            bars=bars,
         )
 
         by_id = {ans.question_id: ans for ans in stage1.answers}
@@ -126,6 +136,8 @@ class SetupEngine:
         setup_grade: SetupGrade = result.setup_grade
         if blended_prob >= 0.78 and result.rvol >= 1.7:
             setup_grade = "A+"
+        if critique.visual_verdict == "WEAK_STRUCTURE_CAUTION" and setup_grade == "A+":
+            setup_grade = "A"
 
         provenance = ProvenanceRecord(
             proof_id=proof_id,
@@ -135,13 +147,36 @@ class SetupEngine:
             pattern_id=pattern_id,
             input_bars=list(bars),
             stage0_passed=True,
-            stage0_trace=stage0_trace,
+            stage0_trace=(
+                f"{stage0_trace} | Stage 2 chart_vision veto: VETO_VISUAL_TRAP"
+                if critique.visual_verdict == "VETO_VISUAL_TRAP"
+                else stage0_trace
+            ),
             stage1_decision=stage1,
             stage2_prompt_sha256=critique.prompt_sha256,
+            stage2_chart_sha256=critique.chart_sha256,
+            stage2_vision_verdict=critique.visual_verdict,
+            stage2_vision_notes=critique.visual_summary,
             tokens_spent=stage1.input_tokens + critique.tokens_spent,
         )
 
+        if critique.visual_verdict == "VETO_VISUAL_TRAP":
+            return None, provenance
+
+        base_window = 60 if timeframe == "1m" else 180 if timeframe == "5m" else 300
+        if pattern_id == "opening_drive_bos" and bars:
+            elapsed = max(0.0, (bars[-1].timestamp_utc - bars[0].timestamp_utc).total_seconds())
+            validity_window_seconds = max(30, min(base_window, int(900 - elapsed)))
+        else:
+            validity_window_seconds = base_window
+        valid_until_utc = clock_utc + timedelta(seconds=validity_window_seconds)
+
         spec = DEFAULT_FUTURES_CONTRACTS[symbol]
+        reference_r_multiples = (
+            [1.52, 2.0, 3.0]
+            if pattern_id in {"opening_drive_bos", "fair_price_reversion"}
+            else [1.5, 2.0, 3.0]
+        )
         setup = TradeSetup(
             setup_id=f"stp-{uuid4().hex[:12]}",
             proof_id=proof_id,
@@ -157,11 +192,14 @@ class SetupEngine:
             structural_stop_price=result.structural_stop_price,
             stop_distance_points=result.stop_distance_points,
             stop_ticks=result.stop_ticks,
+            reference_r_multiples=reference_r_multiples,
             setup_grade=setup_grade,
             calibrated_probability=blended_prob,
             regime_tag=result.regime_tag,
             htf_context=result.htf_context,
             thesis_summary=result.reason,
             bear_risks=critique.bear_risks,
+            validity_window_seconds=validity_window_seconds,
+            valid_until_utc=valid_until_utc,
         )
         return setup, provenance

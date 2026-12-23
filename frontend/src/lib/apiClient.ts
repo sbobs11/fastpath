@@ -50,6 +50,8 @@ import mnqTrapFixture from "../../../backend/tests/fixtures/mnq_5m_wick_trap_cho
 import nqWideFixture from "../../../backend/tests/fixtures/nq_5m_wide_atr_downshift.json";
 import mnqVwapReclaimFixture from "../../../backend/tests/fixtures/mnq_5m_vwap_reclaim.json";
 import mnqBullFlagFixture from "../../../backend/tests/fixtures/mnq_5m_bull_flag.json";
+import mnqOpeningDriveFixture from "../../../backend/tests/fixtures/mnq_5m_opening_drive_high_vol.json";
+import mnqFairPriceRevFixture from "../../../backend/tests/fixtures/mnq_5m_fair_price_reversion.json";
 
 export type ApiDataSource = "live" | "offline";
 
@@ -1219,7 +1221,9 @@ export type WatchmanFixtureId =
   | "mnq_5m_wick_trap_chop"
   | "nq_5m_wide_atr_downshift"
   | "mnq_5m_vwap_reclaim"
-  | "mnq_5m_bull_flag";
+  | "mnq_5m_bull_flag"
+  | "mnq_5m_opening_drive_high_vol"
+  | "mnq_5m_fair_price_reversion";
 
 export interface EvaluateBarCloseRequest {
   symbol: FuturesRootSymbol;
@@ -1228,10 +1232,22 @@ export interface EvaluateBarCloseRequest {
   min_rvol?: number;
   min_grade?: SetupGrade;
   slack_enabled?: boolean;
+  unexpected_news_repricing?: boolean;
   fixture_id: WatchmanFixtureId;
   slice_len?: number;
   account_state?: AccountState;
   routing_policy?: PortfolioRoutingPolicy;
+}
+
+export interface OpenActivePositionInput {
+  plan: TailoredOrderPlan;
+  proof_id: string;
+  pattern_id: ClassicPatternId;
+  setup_grade: SetupGrade;
+  predicted_probability: number;
+  symbol: FuturesRootSymbol;
+  direction: "long" | "short";
+  opened_at_utc?: string;
 }
 
 export interface RecordOutcomeInput {
@@ -1326,6 +1342,31 @@ const OFFLINE_RULE_PROFILES: RuleProfile[] = [
     mandatory_flatten_time_et: "16:45",
     news_blackout_minutes: 5,
   }),
+  RuleProfileSchema.parse({
+    profile_id: "prop_jjsimon_50k_eval",
+    firm_name: "Topstep / EOD 50K",
+    display_name: "JJ Simon 50K Eval (1.5R Pass-Speed)",
+    profile_type: "prop_firm_guardrails",
+    platform_target: "topstepx",
+    starting_equity_usd: 50000.0,
+    trailing_drawdown_mode: "eod_realized",
+    max_trailing_drawdown_usd: 2000.0,
+    max_daily_loss_usd: 1000.0,
+    daily_loss_mode: "soft_daily_pause",
+    profit_target_usd: 3000.0,
+    consistency_cap_pct: 50.0,
+    default_risk_per_trade_usd: 500.0,
+    eval_target_r_multiple: 1.5,
+    max_micro_contracts: 15,
+    max_mini_contracts: 2,
+    max_concurrent_positions: 1,
+    session_cutoff_time_et: "11:00",
+    max_trades_per_day: 4,
+    max_consecutive_losses_per_day: 2,
+    near_target_threshold_usd: 500.0,
+    mandatory_flatten_time_et: "16:45",
+    news_blackout_minutes: 5,
+  }),
 ];
 
 const OFFLINE_DEFAULT_ACCOUNT: AccountState = AccountStateSchema.parse({
@@ -1380,12 +1421,21 @@ const FIXTURE_MAP: Record<
     ...mnqBullFlagFixture,
     bars: mnqBullFlagFixture.bars.map((b) => OHLCVBarSchema.parse(b)),
   },
+  mnq_5m_opening_drive_high_vol: {
+    ...mnqOpeningDriveFixture,
+    bars: mnqOpeningDriveFixture.bars.map((b) => OHLCVBarSchema.parse(b)),
+  },
+  mnq_5m_fair_price_reversion: {
+    ...mnqFairPriceRevFixture,
+    bars: mnqFairPriceRevFixture.bars.map((b) => OHLCVBarSchema.parse(b)),
+  },
 };
 
 const OFFLINE_DEFAULT_POLICY: PortfolioRoutingPolicy = PortfolioRoutingPolicySchema.parse({
   mode: "single_active",
   max_correlated_accounts_per_setup: 1,
   enable_rotation_queue: false,
+  prefer_funded_on_a_plus: true,
 });
 
 const OFFLINE_DEMO_ACCOUNTS: AccountState[] = [
@@ -1469,12 +1519,16 @@ function roundTick(price: number, tick: number): number {
 
 function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseResponse {
   const fixture = FIXTURE_MAP[req.fixture_id];
-  const bars = fixture.bars.slice(0, req.slice_len ?? 8);
+  const defaultSliceLen = req.fixture_id === "mnq_5m_opening_drive_high_vol" ? 3 : 8;
+  const bars = fixture.bars.slice(0, req.slice_len ?? defaultSliceLen);
   const symbol: FuturesRootSymbol =
     req.symbol === "MNQ" && fixture.symbol === "NQ" ? "NQ" : req.symbol;
   const spec = CONTRACT_SPECS[symbol];
   const proofId = `prf-off-${req.fixture_id}-${Date.now().toString(36)}`;
   const last = bars[bars.length - 1];
+  const openBar = bars[0];
+  const openRangePts = Math.round((openBar.high - openBar.low) * 10000) / 10000;
+  const fairAnchor = roundTick(openBar.open, spec.tickSize);
   const orbHigh = Math.max(...bars.slice(0, 3).map((b) => b.high));
   const orbLow = Math.min(...bars.slice(0, 3).map((b) => b.low));
   const orbMid = roundTick((orbHigh + orbLow) / 2, spec.tickSize);
@@ -1492,6 +1546,7 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
   const vwap = vwapDen > 0 ? vwapNum / vwapDen : last.close;
   const barRange = Math.max(last.high - last.low, spec.tickSize);
   const upperWickRatio = (last.high - Math.max(last.open, last.close)) / barRange;
+  const lowerWickRatio = (Math.min(last.open, last.close) - last.low) / barRange;
 
   const patternId: ClassicPatternId =
     req.pattern_id ??
@@ -1499,11 +1554,43 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
       ? "vwap_reclaim"
       : req.fixture_id === "mnq_5m_bull_flag"
         ? "bull_flag"
-        : "orb_15m");
-  const minRvol = req.min_rvol ?? (patternId === "orb_15m" ? 1.3 : 1.2);
+        : req.fixture_id === "mnq_5m_opening_drive_high_vol"
+          ? "opening_drive_bos"
+          : req.fixture_id === "mnq_5m_fair_price_reversion"
+            ? "fair_price_reversion"
+            : "orb_15m");
+  const isJjPattern =
+    patternId === "opening_drive_bos" || patternId === "fair_price_reversion";
+  const minRvol =
+    req.min_rvol ??
+    (patternId === "orb_15m"
+      ? 1.3
+      : patternId === "opening_drive_bos"
+        ? 1.1
+        : patternId === "fair_price_reversion"
+          ? 1.0
+          : 1.2);
   const priorPullback = bars.slice(-4, -1);
   const flagHigh = Math.max(...priorPullback.map((b) => b.high));
   const flagLow = Math.min(...priorPullback.map((b) => b.low));
+
+  const isOpeningDrive =
+    patternId === "opening_drive_bos" &&
+    bars.length >= 2 &&
+    (Date.parse(last.timestamp_utc) - Date.parse(openBar.timestamp_utc)) / 1000 <= 900 &&
+    last.close > openBar.high &&
+    rvol >= minRvol &&
+    upperWickRatio < 0.55;
+
+  const upExt = Math.max(...bars.slice(0, -1).map((b) => b.high)) - fairAnchor;
+  const isFairPriceRevShort =
+    patternId === "fair_price_reversion" &&
+    bars.length >= 5 &&
+    upExt >= 15.0 &&
+    last.close - fairAnchor >= 10.0 &&
+    last.close < bars[bars.length - 2].low &&
+    lowerWickRatio < 0.55 &&
+    rvol >= minRvol;
 
   const isCleanLong =
     patternId === "vwap_reclaim"
@@ -1517,18 +1604,29 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
           priorPullback.every((b) => b.low >= vwap - 1.0) &&
           rvol >= minRvol &&
           upperWickRatio < 0.55
-        : last.close > orbHigh &&
-          last.close >= vwap &&
-          rvol >= minRvol &&
-          upperWickRatio < 0.55;
+        : patternId === "opening_drive_bos"
+          ? isOpeningDrive
+          : patternId === "fair_price_reversion"
+            ? false
+            : last.close > orbHigh &&
+              last.close >= vwap &&
+              rvol >= minRvol &&
+              upperWickRatio < 0.55;
 
-  if (!isCleanLong) {
+  const setupDirection: "long" | "short" = isFairPriceRevShort ? "short" : "long";
+  const detected = isCleanLong || isFairPriceRevShort;
+
+  if (!detected) {
     const reason =
-      last.close <= orbHigh
-        ? `Close ${last.close.toFixed(2)} remains inside 15m ORB box (${orbLow.toFixed(2)} - ${orbHigh.toFixed(2)}) — standing pat.`
-        : upperWickRatio >= 0.55
-          ? `Upper rejection wick trap (${Math.round(upperWickRatio * 100)}% wick) above ORB high ${orbHigh.toFixed(2)} — filtered out.`
-          : `RVOL ${rvol.toFixed(2)}x below threshold — quiet veto.`;
+      patternId === "opening_drive_bos"
+        ? "Opening drive continuation window expired (> 15m from session open) or unconfirmed."
+        : patternId === "fair_price_reversion"
+          ? "No confirmed Fair Price reversion trigger."
+          : last.close <= orbHigh
+            ? `Close ${last.close.toFixed(2)} remains inside 15m ORB box (${orbLow.toFixed(2)} - ${orbHigh.toFixed(2)}) — standing pat.`
+            : upperWickRatio >= 0.55
+              ? `Upper rejection wick trap (${Math.round(upperWickRatio * 100)}% wick) above ORB high ${orbHigh.toFixed(2)} — filtered out.`
+              : `RVOL ${rvol.toFixed(2)}x below threshold — quiet veto.`;
     const proof = ProvenanceRecordSchema.parse({
       proof_id: proofId,
       created_at_utc: last.timestamp_utc,
@@ -1553,17 +1651,77 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
     };
   }
 
+  if (patternId === "fair_price_reversion" && req.unexpected_news_repricing) {
+    const vetoReason =
+      "Stage 1 veto: unexpected_news_repricing=True — unscheduled shock news permanently shifts fair price; mean-reversion fade blocked.";
+    const proof = ProvenanceRecordSchema.parse({
+      proof_id: proofId,
+      created_at_utc: last.timestamp_utc,
+      symbol,
+      timeframe: req.timeframe,
+      pattern_id: patternId,
+      input_bars: bars,
+      stage0_passed: true,
+      stage0_trace: `pattern=${patternId} symbol=${symbol} tf=${req.timeframe} | ${vetoReason}`,
+      stage1_decision: {
+        provider_used: "news_drift_veto",
+        latency_ms: 0.2,
+        input_tokens: 0,
+        answers: [
+          {
+            question_id: "q_news_drift_safe",
+            kind: "noul",
+            probability_true: 0.08,
+            confidence: 0.92,
+          },
+        ],
+      },
+      stage2_prompt_sha256: null,
+      tokens_spent: 0,
+      account_evaluation_traces: [],
+    });
+    offlineWatchman.proofs.set(proofId, proof);
+    return {
+      detected: false,
+      proof_id: proofId,
+      heartbeat_message: vetoReason,
+      envelope: null,
+      input_bars: bars,
+      alert_dispatched: false,
+      alert_preview: null,
+    };
+  }
+
   const atrSimple =
     bars.reduce((acc, b) => acc + (b.high - b.low), 0) / Math.max(1, bars.length);
-  const rawStop =
-    patternId === "vwap_reclaim"
-      ? flagLow - 1.0
-      : patternId === "bull_flag"
-        ? flagLow - 0.5
-        : Math.max(orbLow, Math.min(orbMid, last.close - Math.max(atrSimple, 1.0)));
-  const stopPrice = roundTick(Math.min(rawStop, last.close - 1.0), spec.tickSize);
+  const bracketTier = openRangePts >= 25.0 ? "expanded_50_76" : "standard_25_38";
+  const bracketStopPts = bracketTier === "expanded_50_76" ? 50.0 : 25.0;
+  const stopPrice = isJjPattern
+    ? roundTick(
+        setupDirection === "short" ? last.close + bracketStopPts : last.close - bracketStopPts,
+        spec.tickSize
+      )
+    : roundTick(
+        Math.min(
+          patternId === "vwap_reclaim"
+            ? flagLow - 1.0
+            : patternId === "bull_flag"
+              ? flagLow - 0.5
+              : Math.max(orbLow, Math.min(orbMid, last.close - Math.max(atrSimple, 1.0))),
+          last.close - 1.0
+        ),
+        spec.tickSize
+      );
   const stopPts = Math.round(Math.abs(last.close - stopPrice) * 10000) / 10000;
   const stopTicks = Math.max(1, Math.round(stopPts / spec.tickSize));
+  const grade: SetupGrade = isJjPattern
+    ? "A+"
+    : rvol >= 1.75
+      ? "A+"
+      : rvol >= 1.45
+        ? "A"
+        : "B+";
+  const gradeRank: Record<SetupGrade, number> = { "A+": 4, A: 3, "B+": 2, B: 1, PASS: 0 };
 
   const policy = req.routing_policy ?? offlineWatchman.routingPolicy;
   const setupId = `stp-off-${Date.now().toString(36)}`;
@@ -1599,11 +1757,16 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
       offlineWatchman.ruleProfiles[0];
     const remainingDaily =
       Math.round((profile.max_daily_loss_usd + account.realized_daily_pnl_usd) * 100) / 100;
-    const rawFloor = account.high_water_mark_usd - (profile.max_trailing_drawdown_usd ?? 2000);
     const floor =
-      profile.drawdown_lock_equity_usd != null
-        ? Math.min(rawFloor, profile.drawdown_lock_equity_usd)
-        : rawFloor;
+      profile.trailing_drawdown_mode === "static"
+        ? profile.starting_equity_usd - (profile.max_trailing_drawdown_usd ?? 2500)
+        : (() => {
+            const rawFloor =
+              account.high_water_mark_usd - (profile.max_trailing_drawdown_usd ?? 2000);
+            return profile.drawdown_lock_equity_usd != null
+              ? Math.min(rawFloor, profile.drawdown_lock_equity_usd)
+              : rawFloor;
+          })();
     const remainingDd = Math.round((account.current_balance_usd - floor) * 100) / 100;
 
     let budget = Math.max(
@@ -1614,18 +1777,41 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
         remainingDd
       )
     );
-    let appliedR = 2.0;
+    let appliedR =
+      isJjPattern && profile.eval_target_r_multiple === 2.0
+        ? 1.52
+        : profile.eval_target_r_multiple;
     let routingDecision:
       | "EXECUTE_MANUAL"
       | "DOWNSIZED_FOR_STATE"
       | "SKIP_BUFFER_PRESERVATION"
+      | "SKIP_SETUP_GRADE_FOR_STAGE"
       | "QUEUED_ROTATION_GUARD"
       | "BLOCKED_CIRCUIT_BREAKER" = "EXECUTE_MANUAL";
     const notes: string[] = [];
+    const effOpen = Math.max(account.open_positions_count, account.active_position ? 1 : 0);
 
     if (remainingDaily <= 0 || remainingDd <= 0) {
       routingDecision = "BLOCKED_CIRCUIT_BREAKER";
       notes.push("Daily or drawdown circuit breaker triggered.");
+    } else if (effOpen >= profile.max_concurrent_positions) {
+      routingDecision = "BLOCKED_CIRCUIT_BREAKER";
+      notes.push(`Max concurrent positions reached (${effOpen}/${profile.max_concurrent_positions}).`);
+    } else if (
+      profile.max_trades_per_day != null &&
+      account.trades_taken_today >= profile.max_trades_per_day
+    ) {
+      routingDecision = "BLOCKED_CIRCUIT_BREAKER";
+      notes.push(`Daily trade frequency cap reached (${account.trades_taken_today}/${profile.max_trades_per_day}).`);
+    } else if (
+      profile.max_consecutive_losses_per_day != null &&
+      account.consecutive_losses_today >= profile.max_consecutive_losses_per_day
+    ) {
+      routingDecision = "BLOCKED_CIRCUIT_BREAKER";
+      notes.push(`Consecutive loss stop-rule triggered (${account.consecutive_losses_today}/${profile.max_consecutive_losses_per_day}).`);
+    } else if (account.account_stage === "FUNDED_NEAR_FLOOR" && gradeRank[grade] < 3) {
+      routingDecision = "SKIP_SETUP_GRADE_FOR_STAGE";
+      notes.push(`FUNDED_NEAR_FLOOR requires Grade A or A+ (setup is ${grade}).`);
     } else if (account.account_stage === "FUNDED_PAYOUT_READY") {
       routingDecision = "SKIP_BUFFER_PRESERVATION";
       notes.push("Variance shield: preserving payout-ready balance.");
@@ -1708,13 +1894,42 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
     const finalQty = actionable ? qty : 0;
     const dollarRisk = actionable ? Math.round(finalQty * unitRisk * 100) / 100 : 0;
     const reward = actionable ? Math.round(dollarRisk * appliedR * 100) / 100 : 0;
-    const takeProfit = roundTick(last.close + stopPts * appliedR, execSpec.tickSize);
+    const takeProfit = roundTick(
+      setupDirection === "short" ? last.close - stopPts * appliedR : last.close + stopPts * appliedR,
+      execSpec.tickSize
+    );
     const targetTicks = Math.max(1, Math.round(stopTicks * appliedR));
     const ddPct =
       remainingDd > 0 && actionable ? Math.round((dollarRisk / remainingDd) * 10000) / 100 : 0;
     const rationale =
       notes.join(" ") ||
       `Full ${appliedR.toFixed(1)}R target capture (${ddPct.toFixed(1)}% of drawdown buffer).`;
+    const effRMin = Math.min(appliedR, profile.min_reward_to_risk);
+    const rrSlip = (stopPts * Math.max(0, appliedR - effRMin)) / (1 + effRMin);
+    const maxSlipPts = Math.max(
+      execSpec.tickSize,
+      Math.min(rrSlip, 0.25 * stopPts, 16 * execSpec.tickSize)
+    );
+    const worstEntry = actionable
+      ? roundTick(
+          setupDirection === "short" ? last.close - maxSlipPts : last.close + maxSlipPts,
+          execSpec.tickSize
+        )
+      : null;
+    const contractTier: "MICRO" | "MINI" = execSpec.microPair ? "MINI" : "MICRO";
+    const atmHint = actionable
+      ? profile.platform_target === "topstepx" ||
+        profile.platform_target === "tradovate" ||
+        profile.platform_target === "ninjatrader"
+        ? stopTicks === 100 && targetTicks === 152
+          ? "ATM 25/38 · 100t SL / 152t TP"
+          : stopTicks === 200 && targetTicks === 304
+            ? "ATM 50/76 · 200t SL / 304t TP"
+            : `Custom ATM · ${stopTicks}t SL / ${targetTicks}t TP`
+        : profile.platform_target === "ibkr_paper"
+          ? `IBKR Paper Bracket (transmit=False) · ${stopTicks}t SL / ${targetTicks}t TP`
+          : `Price Ticket · SL ${stopPrice.toFixed(2)} / TP ${takeProfit.toFixed(2)}`
+      : null;
 
     if (actionable) {
       actionableCount += 1;
@@ -1751,17 +1966,37 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
       post_stop_daily_buffer_usd: Math.round((remainingDaily - dollarRisk) * 100) / 100,
       post_stop_dd_buffer_usd: Math.round((remainingDd - dollarRisk) * 100) / 100,
       tailoring_rationale: rationale,
+      platform_target: profile.platform_target,
+      contract_tier: contractTier,
+      worst_acceptable_entry_price: worstEntry,
+      atm_template_hint: atmHint,
       order_ticket_draft: null,
     };
   });
 
-  const grade: SetupGrade = rvol >= 1.75 ? "A+" : rvol >= 1.45 ? "A" : "B+";
   const thesisLabel =
     patternId === "vwap_reclaim"
       ? `Confirmed VWAP reclaim (long) at ${last.close.toFixed(2)}`
       : patternId === "bull_flag"
         ? `Confirmed bull flag breakout at ${last.close.toFixed(2)}`
-        : `Confirmed 15m ORB long breakout at ${last.close.toFixed(2)}`;
+        : patternId === "opening_drive_bos"
+          ? `Confirmed opening-drive BOS (long) at ${last.close.toFixed(2)} (${bracketTier})`
+          : patternId === "fair_price_reversion"
+            ? `Confirmed fair-price reversion (short) toward ${fairAnchor.toFixed(2)} (${bracketTier})`
+            : `Confirmed 15m ORB long breakout at ${last.close.toFixed(2)}`;
+  const baseWindowSec = req.timeframe === "1m" ? 60 : req.timeframe === "5m" ? 180 : 300;
+  const elapsedSec = Math.max(
+    0,
+    (Date.parse(last.timestamp_utc) - Date.parse(openBar.timestamp_utc)) / 1000
+  );
+  const validityWindowSec =
+    patternId === "opening_drive_bos"
+      ? Math.max(30, Math.min(baseWindowSec, Math.floor(900 - elapsedSec)))
+      : baseWindowSec;
+  const validUntilUtc = new Date(
+    Date.parse(last.timestamp_utc) + validityWindowSec * 1000
+  ).toISOString();
+
   const envelope = SetupEvaluationEnvelopeSchema.parse({
     envelope_id: `env-off-${Date.now().toString(36)}`,
     evaluated_at_utc: last.timestamp_utc,
@@ -1773,30 +2008,39 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
       front_month_code: spec.frontMonth,
       timeframe: req.timeframe,
       pattern_id: patternId,
-      direction: "long",
+      direction: setupDirection,
       entry_zone_low: roundTick(last.close - 1, spec.tickSize),
       entry_zone_high: roundTick(last.close + 1, spec.tickSize),
       reference_entry_price: last.close,
       structural_stop_price: stopPrice,
       stop_distance_points: stopPts,
       stop_ticks: stopTicks,
-      reference_r_multiples: [1.5, 2.0, 3.0],
+      reference_r_multiples: isJjPattern ? [1.52, 2.0, 3.0] : [1.5, 2.0, 3.0],
       setup_grade: grade,
       calibrated_probability: rvol >= 1.75 ? 0.8 : rvol >= 1.45 ? 0.75 : 0.68,
-      regime_tag: stopPts >= 19 ? "high_volatility" : "trend_expansion",
+      regime_tag:
+        bracketTier === "expanded_50_76" || stopPts >= 19
+          ? "high_volatility"
+          : "trend_expansion",
       htf_context: {
         orb_15m_high: orbHigh,
         orb_15m_low: orbLow,
-        trend_15m: "long",
-        trend_1h: "long",
+        trend_15m: setupDirection,
+        trend_1h: setupDirection,
         nearest_1h_resistance: Math.max(...bars.map((b) => b.high)),
         nearest_1h_support: Math.min(...bars.map((b) => b.low)),
+        fair_price_anchor: isJjPattern ? fairAnchor : null,
+        opening_candle_range_pts: isJjPattern ? openRangePts : null,
+        volatility_bracket_tier: isJjPattern ? bracketTier : null,
+        fair_price_relocated: false,
       },
       thesis_summary: `${thesisLabel} (RVOL ${rvol.toFixed(2)}x, stop ${stopTicks} ticks).`,
       bear_risks: [
         `Entry sits ${(last.close - vwap).toFixed(2)} pts above VWAP (${vwap.toFixed(2)}); favor a limit fill.`,
         `Confirm follow-through holds above structure.`,
       ],
+      validity_window_seconds: validityWindowSec,
+      valid_until_utc: validUntilUtc,
     },
     routing_policy: policy,
     account_plans: accountPlans,
@@ -1843,6 +2087,9 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
       ],
     },
     stage2_prompt_sha256: "00000000offline00000000bearcritique000000000000000000000000000000",
+    stage2_chart_sha256: "00000000offlinechart0000000000000000000000000000000000000000000",
+    stage2_vision_verdict: "CONFIRMED",
+    stage2_vision_notes: `Offline deterministic ${bars.length}-bar annotated setup preview.`,
     tokens_spent: 0,
     account_evaluation_traces: accountPlans.map(
       (p) =>
@@ -2316,6 +2563,7 @@ export async function seedDemoPortfolio(): Promise<ApiResult<WatchmanStateRespon
         max_correlated_accounts_per_setup: 2,
         max_portfolio_dollar_risk_usd: 350.0,
         enable_rotation_queue: true,
+        prefer_funded_on_a_plus: true,
       });
       return {
         rule_profiles: structuredClone(offlineWatchman.ruleProfiles),
@@ -2347,6 +2595,67 @@ export async function updateRoutingPolicy(
     () => {
       offlineWatchman.routingPolicy = structuredClone(validated);
       return structuredClone(validated);
+    }
+  );
+}
+
+export async function openActivePosition(
+  input: OpenActivePositionInput
+): Promise<ApiResult<AccountState>> {
+  const openedAt = input.opened_at_utc ?? new Date().toISOString();
+  return fetchJsonOrOffline(
+    "/api/watchman/positions/open",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ ...input, opened_at_utc: openedAt }),
+    },
+    (payload) => {
+      const parsed = AccountStateSchema.parse(payload);
+      if (parsed.account_id === offlineWatchman.activeAccount.account_id) {
+        offlineWatchman.activeAccount = structuredClone(parsed);
+      }
+      const idx = offlineWatchman.accounts.findIndex((a) => a.account_id === parsed.account_id);
+      if (idx >= 0) offlineWatchman.accounts[idx] = structuredClone(parsed);
+      return parsed;
+    },
+    () => {
+      const target =
+        offlineWatchman.accounts.find((a) => a.account_id === input.plan.account_id) ??
+        offlineWatchman.activeAccount;
+      const updated = AccountStateSchema.parse({
+        ...target,
+        open_positions_count: Math.max(1, target.open_positions_count + 1),
+        active_position: {
+          plan_id: input.plan.plan_id,
+          setup_id: input.plan.setup_id,
+          proof_id: input.proof_id,
+          pattern_id: input.pattern_id,
+          setup_grade: input.setup_grade,
+          predicted_probability: input.predicted_probability,
+          symbol: input.symbol,
+          execution_symbol: input.plan.execution_symbol,
+          direction: input.direction,
+          contracts: input.plan.recommended_contracts,
+          entry_price: input.plan.entry_price,
+          stop_loss_price: input.plan.stop_loss_price,
+          take_profit_price: input.plan.take_profit_price,
+          applied_r_multiple: input.plan.applied_r_multiple,
+          dollar_risk_usd: input.plan.dollar_risk_usd,
+          projected_reward_usd: input.plan.projected_reward_usd,
+          opened_at_utc: openedAt,
+          peak_favorable_price: input.plan.entry_price,
+          peak_unrealized_pnl_usd: 0,
+          current_unrealized_pnl_usd: 0,
+          bracket_hit_status: "OPEN",
+        },
+      });
+      const idx = offlineWatchman.accounts.findIndex((a) => a.account_id === updated.account_id);
+      if (idx >= 0) offlineWatchman.accounts[idx] = structuredClone(updated);
+      if (updated.account_id === offlineWatchman.activeAccount.account_id) {
+        offlineWatchman.activeAccount = structuredClone(updated);
+      }
+      return structuredClone(updated);
     }
   );
 }

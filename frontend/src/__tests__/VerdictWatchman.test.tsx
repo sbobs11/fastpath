@@ -230,5 +230,114 @@ describe("VerdictWatchman App (Slice 1)", () => {
       "SKIP_BUFFER_PRESERVATION"
     );
   });
+
+  it("supports JJ Simon Fair Price Reversion, Opening Drive (50/76), Taken in-flight, and Shock News Drift veto", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    // 1. Shock News Drift toggle vetoes Fair Price Reversion at Stage 1
+    await user.click(document.getElementById("btn-toggle-news-drift") as HTMLButtonElement);
+    expect(document.getElementById("btn-toggle-news-drift")).toHaveTextContent(
+      "Shock News Drift: ON"
+    );
+    await user.click(document.getElementById("btn-eval-fair-price-rev") as HTMLButtonElement);
+    await waitFor(() => {
+      expect(document.getElementById("live-last-heartbeat")?.textContent).toContain(
+        "unexpected_news_repricing"
+      );
+    });
+    expect(document.getElementById("card-state-verdict")).toBeNull();
+
+    // 2. Turning Shock News Drift OFF allows Fair Price Reversion short card -> mark Taken in-flight
+    await user.click(document.getElementById("btn-toggle-news-drift") as HTMLButtonElement);
+    await user.click(document.getElementById("btn-eval-fair-price-rev") as HTMLButtonElement);
+    await waitFor(() => {
+      expect(document.getElementById("card-state-verdict")).not.toBeNull();
+    });
+    expect(document.getElementById("verdict-headline")?.textContent).toMatch(/Sell \d+ MNQ/);
+    await user.click(document.getElementById("btn-take-position") as HTMLButtonElement);
+    await waitFor(() => {
+      expect(document.getElementById("btn-take-position")).toHaveTextContent("In-Flight (OPEN)");
+    });
+    await user.click(document.getElementById("btn-back-to-watch") as HTMLButtonElement);
+
+    // 3. Replaying Opening Drive (50/76) while in-flight is blocked by concurrent position guard
+    await user.click(document.getElementById("btn-eval-opening-drive") as HTMLButtonElement);
+    await waitFor(() => {
+      expect(document.getElementById("card-state-verdict")).not.toBeNull();
+    });
+    expect(document.getElementById("live-scope-subtitle")?.textContent).toContain(
+      "Opening Drive BOS"
+    );
+    expect(document.getElementById("verdict-headline")?.textContent).toContain(
+      "Stand Aside — Risk Guardrail"
+    );
+  });
+
+  it("renders ATM preset hint, MICRO badge, bare-number copy chips, active-position close strip, and expiry lock", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(document.getElementById("btn-eval-opening-drive") as HTMLButtonElement);
+    await waitFor(() => {
+      expect(document.getElementById("card-state-verdict")).not.toBeNull();
+    });
+
+    expect(document.getElementById("verdict-contract-tier-badge")).toHaveTextContent(
+      "MICRO · MNQ"
+    );
+    expect(document.getElementById("verdict-atm-hint")).toHaveTextContent("ATM 50/76");
+    expect(document.getElementById("verdict-max-fill")?.textContent).toMatch(/Max fill <= \d+\.\d{2}/);
+    expect(document.getElementById("signal-validity-pill")?.textContent).toMatch(
+      /Entry window · \d{2}:\d{2} left/
+    );
+
+    // 1-click bare-number copy chip copies strictly numeric price string
+    const writeTextSpy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    await user.click(document.getElementById("btn-copy-entry") as HTMLButtonElement);
+    expect(writeTextSpy).toHaveBeenCalledTimes(1);
+    const copiedVal = writeTextSpy.mock.calls[0]?.[0] ?? "";
+    expect(copiedVal).toMatch(/^\d+\.\d{2}$/);
+
+    // Mark Taken -> Active Position Strip appears with Close Won button
+    await user.click(document.getElementById("btn-take-position") as HTMLButtonElement);
+    await waitFor(() => {
+      expect(document.getElementById("active-position-strip")).not.toBeNull();
+    });
+    await user.click(document.getElementById("btn-close-active-win") as HTMLButtonElement);
+    await waitFor(() => {
+      expect(document.getElementById("active-position-strip")).toBeNull();
+      expect(document.getElementById("card-state-watching")).not.toBeNull();
+    });
+  });
+
+  it("auto-locks copy/taken after signal validity timer expires until unlocked", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      render(<App />);
+
+      await user.click(document.getElementById("btn-eval-fair-price-rev") as HTMLButtonElement);
+      await waitFor(() => {
+        expect(document.getElementById("card-state-verdict")).not.toBeNull();
+      });
+      const copyBtn = document.getElementById("btn-copy-bracket") as HTMLButtonElement;
+      expect(copyBtn).not.toBeDisabled();
+
+      // Advance past 180s window
+      vi.advanceTimersByTime(181_000);
+      await waitFor(() => {
+        expect(document.getElementById("signal-validity-pill")).toHaveTextContent("Signal Expired");
+        expect(copyBtn).toBeDisabled();
+      });
+
+      await user.click(document.getElementById("btn-unlock-expired") as HTMLButtonElement);
+      await waitFor(() => {
+        expect(copyBtn).not.toBeDisabled();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 

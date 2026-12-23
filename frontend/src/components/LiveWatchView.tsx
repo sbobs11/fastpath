@@ -25,20 +25,28 @@ interface LiveWatchViewProps {
   isEvaluating: boolean;
   activeAccount: AccountState;
   activeProfile: RuleProfile;
+  accounts?: AccountState[];
   envelope: SetupEvaluationEnvelope | null;
   inputBars: OHLCVBar[];
   heartbeatMessage: string;
   alertTimeEt: string;
   whyOpen: boolean;
+  newsDriftActive?: boolean;
+  remainingValiditySec?: number;
+  expiredUnlocked?: boolean;
   ibkrStatus?: IBKRStatusResponse | null;
   ibkrStageMessage?: string | null;
   onTogglePause: () => void;
   onToggleWhy: () => void;
+  onToggleNewsDrift?: () => void;
+  onUnlockExpired?: () => void;
   onBackToWatch: () => void;
   onOpenProof: (proofId: string) => void;
   onOpenConfig: () => void;
   onEvaluateFixture: (fixtureId: WatchmanFixtureId) => void;
   onLogOutcome: (kind: "WIN" | "LOSS" | "SKIP", planOverride?: TailoredOrderPlan) => void;
+  onCloseActivePosition?: (kind: "WIN" | "LOSS") => void;
+  onMarkTaken?: (planOverride?: TailoredOrderPlan) => void;
   onStageIbkr?: (planOverride?: TailoredOrderPlan) => void;
 }
 
@@ -242,24 +250,33 @@ export function LiveWatchView({
   isEvaluating,
   activeAccount,
   activeProfile,
+  accounts = [],
   envelope,
   inputBars,
   heartbeatMessage,
   alertTimeEt,
   whyOpen,
+  newsDriftActive = false,
+  remainingValiditySec = 180,
+  expiredUnlocked = false,
   ibkrStatus,
   ibkrStageMessage,
   onTogglePause,
   onToggleWhy,
+  onToggleNewsDrift,
+  onUnlockExpired,
   onBackToWatch,
   onOpenProof,
   onOpenConfig,
   onEvaluateFixture,
   onLogOutcome,
+  onCloseActivePosition,
+  onMarkTaken,
   onStageIbkr,
 }: LiveWatchViewProps) {
   const [clock, setClock] = useState(() => getEtClockParts());
   const [copied, setCopied] = useState(false);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -292,20 +309,37 @@ export function LiveWatchView({
     (plan.routing_decision === "EXECUTE_MANUAL" ||
       plan.routing_decision === "DOWNSIZED_FOR_STATE") &&
     plan.recommended_contracts >= 1;
+  const isExpiredLocked = remainingValiditySec <= 0 && !expiredUnlocked;
+  const vm = Math.floor(Math.max(0, remainingValiditySec) / 60);
+  const vs = Math.max(0, remainingValiditySec) % 60;
 
   const alertChannels: string[] = [];
   if (pushEnabled) alertChannels.push("Browser Push & Chime");
   if (slackEnabled) alertChannels.push("Slack Webhook");
 
+  const copyBare = (field: string, value: number) => {
+    const bare = value.toFixed(2);
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      navigator.clipboard.writeText(bare).catch(() => undefined);
+    }
+    setCopiedField(field);
+    window.setTimeout(() => setCopiedField(null), 1400);
+  };
+
   const handleCopy = () => {
     if (!plan || !actionable) return;
-    const text = `[${activeProfile.platform_target.toUpperCase()}] ${
+    const isAtmPlatform =
+      plan.platform_target === "topstepx" ||
+      plan.platform_target === "tradovate" ||
+      plan.platform_target === "ninjatrader";
+    const bracketText = isAtmPlatform
+      ? `ATM ${plan.stop_ticks}t/${plan.target_ticks}t`
+      : `Stop ${plan.stop_loss_price.toFixed(2)} (-${plan.stop_ticks}t) | Target ${plan.take_profit_price.toFixed(2)} (+${plan.target_ticks}t)`;
+    const text = `[${plan.platform_target.toUpperCase()}] ${
       setup?.direction === "short" ? "SELL" : "BUY"
-    } ${plan.recommended_contracts} ${plan.execution_symbol} @ ${plan.entry_price.toFixed(
+    } ${plan.recommended_contracts} ${plan.execution_symbol} (${plan.contract_tier}) @ ${plan.entry_price.toFixed(
       2
-    )} | Stop ${plan.stop_loss_price.toFixed(2)} (-${plan.stop_ticks}t) | Target ${plan.take_profit_price.toFixed(
-      2
-    )} (+${plan.target_ticks}t)`;
+    )} | ${bracketText}`;
     if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
       navigator.clipboard.writeText(text).catch(() => undefined);
     }
@@ -351,7 +385,11 @@ export function LiveWatchView({
                 ? "VWAP Reclaim"
                 : patternId === "bull_flag"
                   ? "Bull Flag"
-                  : "15m ORB"}
+                  : patternId === "opening_drive_bos"
+                    ? "Opening Drive BOS"
+                    : patternId === "fair_price_reversion"
+                      ? "Fair Price Reversion"
+                      : "15m ORB"}
               {htfEnabled ? " · +15m/1h context" : ""} · Alert &gt;= {minGrade}
             </p>
           </div>
@@ -397,6 +435,60 @@ export function LiveWatchView({
         </div>
       </section>
 
+      {/* SURFACE 1B: COMPACT ACTIVE IN-FLIGHT POSITION STRIP */}
+      {activeAccount.active_position ? (
+        <section
+          id="active-position-strip"
+          aria-label="Open in-flight position"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-500/40 bg-sky-500/10 px-4 py-3 text-xs"
+        >
+          <div className="space-y-0.5 font-mono">
+            <div className="font-semibold text-sky-200">
+              OPEN: {activeAccount.active_position.direction.toUpperCase()}{" "}
+              {activeAccount.active_position.contracts}x{" "}
+              {activeAccount.active_position.execution_symbol} @{" "}
+              {activeAccount.active_position.entry_price.toFixed(2)} ·{" "}
+              <span
+                className={
+                  activeAccount.active_position.bracket_hit_status === "STOP_HIT"
+                    ? "text-rose-300"
+                    : activeAccount.active_position.bracket_hit_status === "TARGET_HIT"
+                      ? "text-emerald-300"
+                      : "text-sky-300"
+                }
+              >
+                {activeAccount.active_position.bracket_hit_status}
+              </span>
+            </div>
+            <div className="text-[11px] text-slate-300">
+              SL {activeAccount.active_position.stop_loss_price.toFixed(2)} · TP{" "}
+              {activeAccount.active_position.take_profit_price.toFixed(2)} · Peak{" "}
+              {activeAccount.active_position.peak_favorable_price.toFixed(2)}
+            </div>
+          </div>
+          {onCloseActivePosition ? (
+            <div className="flex items-center gap-2">
+              <button
+                id="btn-close-active-win"
+                type="button"
+                onClick={() => onCloseActivePosition("WIN")}
+                className="rounded-md border border-emerald-500/70 bg-emerald-500/15 px-2.5 py-1 font-mono text-xs text-emerald-200 hover:bg-emerald-500/25"
+              >
+                Close Won
+              </button>
+              <button
+                id="btn-close-active-loss"
+                type="button"
+                onClick={() => onCloseActivePosition("LOSS")}
+                className="rounded-md border border-rose-500/70 bg-rose-500/15 px-2.5 py-1 font-mono text-xs text-rose-200 hover:bg-rose-500/25"
+              >
+                Close Lost
+              </button>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
       {/* SURFACE 2: MUTUALLY EXCLUSIVE FOCAL CARD */}
       {isLocked ? (
         <section
@@ -432,15 +524,20 @@ export function LiveWatchView({
       ) : envelope && setup && envelope.account_plans.length > 1 ? (
         <MultiAccountMatrix
           envelope={envelope}
+          accounts={accounts}
           alertTimeEt={alertTimeEt}
           timeframe={timeframe}
           showCad={showCad}
           fxRate={fx}
+          remainingValiditySec={remainingValiditySec}
+          expiredUnlocked={expiredUnlocked}
           ibkrStatus={ibkrStatus}
           onBackToWatch={onBackToWatch}
           onOpenProof={onOpenProof}
           onLogOutcome={(kind, planOverride) => onLogOutcome(kind, planOverride)}
+          onMarkTaken={onMarkTaken ? (planOverride) => onMarkTaken(planOverride) : undefined}
           onStageIbkr={onStageIbkr ? (planOverride) => onStageIbkr(planOverride) : undefined}
+          onUnlockExpired={onUnlockExpired}
         />
       ) : envelope && setup && plan ? (
         <article
@@ -450,17 +547,45 @@ export function LiveWatchView({
         >
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span
-                id="verdict-alert-badge"
-                className={`rounded-full px-2.5 py-1 text-xs font-medium ${
-                  actionable
-                    ? "bg-emerald-500/15 text-emerald-300"
-                    : "bg-amber-500/15 text-amber-300"
-                }`}
-              >
-                Grade {setup.setup_grade} Alert · {alertTimeEt} {timeframe} close ·{" "}
-                {Math.round(setup.calibrated_probability * 100)}% calibrated confidence
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  id="verdict-alert-badge"
+                  className={`rounded-full px-2.5 py-1 text-xs font-medium ${
+                    actionable
+                      ? "bg-emerald-500/15 text-emerald-300"
+                      : "bg-amber-500/15 text-amber-300"
+                  }`}
+                >
+                  Grade {setup.setup_grade} Alert · {alertTimeEt} {timeframe} close ·{" "}
+                  {Math.round(setup.calibrated_probability * 100)}% calibrated confidence
+                </span>
+                <span
+                  id="signal-validity-pill"
+                  className={`rounded-full px-2.5 py-1 font-mono text-xs font-medium tabular-nums ${
+                    remainingValiditySec <= 0
+                      ? "bg-rose-500/15 text-rose-300"
+                      : remainingValiditySec <= 30
+                        ? "bg-amber-500/15 text-amber-300"
+                        : "bg-emerald-500/15 text-emerald-300"
+                  }`}
+                >
+                  {remainingValiditySec <= 0
+                    ? "Signal Expired — wait for next bar close"
+                    : remainingValiditySec <= 30
+                      ? `Aging · 00:${pad2(vs)} left`
+                      : `Entry window · ${pad2(vm)}:${pad2(vs)} left`}
+                </span>
+                {remainingValiditySec <= 0 && !expiredUnlocked && onUnlockExpired ? (
+                  <button
+                    id="btn-unlock-expired"
+                    type="button"
+                    onClick={onUnlockExpired}
+                    className="text-xs text-amber-300 underline underline-offset-4 hover:text-amber-200"
+                  >
+                    Unlock
+                  </button>
+                ) : null}
+              </div>
               <button
                 id="btn-back-to-watch"
                 type="button"
@@ -470,18 +595,54 @@ export function LiveWatchView({
                 Back to watch
               </button>
             </div>
-            <h2
-              id="verdict-headline"
-              className="pt-1 text-2xl font-semibold tracking-tight text-slate-50 sm:text-3xl"
-            >
-              {actionable
-                ? `${setup.direction === "short" ? "Sell" : "Buy"} ${
-                    plan.recommended_contracts
-                  } ${plan.execution_symbol} at ${plan.entry_price.toFixed(2)}`
-                : plan.routing_decision === "SKIP_BUFFER_PRESERVATION"
-                  ? "Skip — Protect Payout"
-                  : "Stand Aside — Risk Guardrail"}
-            </h2>
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              <h2
+                id="verdict-headline"
+                className="text-2xl font-semibold tracking-tight text-slate-50 sm:text-3xl"
+              >
+                {actionable
+                  ? `${setup.direction === "short" ? "Sell" : "Buy"} ${
+                      plan.recommended_contracts
+                    } ${plan.execution_symbol} at ${plan.entry_price.toFixed(2)}`
+                  : plan.routing_decision === "SKIP_BUFFER_PRESERVATION"
+                    ? "Skip — Protect Payout"
+                    : "Stand Aside — Risk Guardrail"}
+              </h2>
+              {actionable ? (
+                <span
+                  id="verdict-contract-tier-badge"
+                  className={`rounded-md px-2 py-0.5 font-mono text-xs font-semibold ${
+                    plan.downshifted_from_symbol
+                      ? "bg-amber-500/20 text-amber-200"
+                      : plan.contract_tier === "MINI"
+                        ? "bg-rose-500/20 text-rose-200"
+                        : "bg-sky-500/15 text-sky-300"
+                  }`}
+                >
+                  {plan.downshifted_from_symbol
+                    ? `DOWNSHIFTED ${plan.downshifted_from_symbol} -> MICRO ${plan.execution_symbol}`
+                    : `${plan.contract_tier} · ${plan.execution_symbol}`}
+                </span>
+              ) : null}
+            </div>
+            {actionable ? (
+              <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
+                {plan.atm_template_hint ? (
+                  <span
+                    id="verdict-atm-hint"
+                    className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-200"
+                  >
+                    {plan.atm_template_hint}
+                  </span>
+                ) : null}
+                {plan.worst_acceptable_entry_price != null ? (
+                  <span id="verdict-max-fill" className="text-amber-300">
+                    Max fill {setup.direction === "short" ? ">=" : "<="}{" "}
+                    {plan.worst_acceptable_entry_price.toFixed(2)}
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
             <p id="verdict-rationale" className="text-xs leading-relaxed text-slate-400">
               {plan.tailoring_rationale}
             </p>
@@ -557,21 +718,65 @@ export function LiveWatchView({
               <button
                 id="btn-copy-bracket"
                 type="button"
-                disabled={!actionable}
+                disabled={!actionable || isExpiredLocked}
                 onClick={handleCopy}
                 className="rounded-lg border border-emerald-500 bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 {copied ? "Copied" : "Copy Bracket"}
               </button>
+              <button
+                id="btn-copy-entry"
+                type="button"
+                disabled={!actionable || isExpiredLocked}
+                onClick={() => copyBare("entry", plan.entry_price)}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 font-mono text-xs text-sky-200 hover:border-sky-500 disabled:opacity-40"
+              >
+                {copiedField === "entry" ? "Copied" : `EN ${plan.entry_price.toFixed(2)}`}
+              </button>
+              <button
+                id="btn-copy-sl"
+                type="button"
+                disabled={!actionable || isExpiredLocked}
+                onClick={() => copyBare("sl", plan.stop_loss_price)}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 font-mono text-xs text-rose-200 hover:border-rose-500 disabled:opacity-40"
+              >
+                {copiedField === "sl" ? "Copied" : `SL ${plan.stop_loss_price.toFixed(2)}`}
+              </button>
+              <button
+                id="btn-copy-tp"
+                type="button"
+                disabled={!actionable || isExpiredLocked}
+                onClick={() => copyBare("tp", plan.take_profit_price)}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 font-mono text-xs text-emerald-200 hover:border-emerald-500 disabled:opacity-40"
+              >
+                {copiedField === "tp" ? "Copied" : `TP ${plan.take_profit_price.toFixed(2)}`}
+              </button>
               {ibkrStatus?.can_stage_untransmitted && onStageIbkr ? (
                 <button
                   id="btn-stage-ibkr"
                   type="button"
-                  disabled={!actionable}
+                  disabled={!actionable || isExpiredLocked}
                   onClick={() => onStageIbkr()}
                   className="rounded-lg border border-sky-500/70 bg-sky-500/15 px-3 py-2 text-xs font-medium text-sky-200 hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   {ibkrStageMessage ?? "Stage to IBKR Paper"}
+                </button>
+              ) : null}
+              {onMarkTaken ? (
+                <button
+                  id="btn-take-position"
+                  type="button"
+                  disabled={!actionable || Boolean(activeAccount.active_position) || isExpiredLocked}
+                  onClick={() => onMarkTaken()}
+                  className="rounded-lg border border-sky-500/70 bg-sky-500/15 px-3 py-2 text-xs font-medium text-sky-200 hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {activeAccount.active_position
+                    ? activeAccount.active_position.bracket_hit_status === "STOP_HIT"
+                      ? "Stop Hit"
+                      : activeAccount.active_position.bracket_hit_status === "TARGET_HIT"
+                        ? "Target Hit"
+                        : "In-Flight (OPEN)"
+                    : "Taken"}
                 </button>
               ) : null}
               <button
@@ -689,6 +894,39 @@ export function LiveWatchView({
             >
               Replay Bull Flag
             </button>
+            <button
+              id="btn-eval-opening-drive"
+              type="button"
+              disabled={isEvaluating}
+              onClick={() => onEvaluateFixture("mnq_5m_opening_drive_high_vol")}
+              className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-sky-500 disabled:opacity-40"
+            >
+              Replay High-Vol Opening Drive (50/76)
+            </button>
+            <button
+              id="btn-eval-fair-price-rev"
+              type="button"
+              disabled={isEvaluating}
+              onClick={() => onEvaluateFixture("mnq_5m_fair_price_reversion")}
+              className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-emerald-500 disabled:opacity-40"
+            >
+              Replay Fair Price Reversion (25/38)
+            </button>
+            {onToggleNewsDrift ? (
+              <button
+                id="btn-toggle-news-drift"
+                type="button"
+                aria-pressed={newsDriftActive}
+                onClick={onToggleNewsDrift}
+                className={`rounded-full border px-3 py-1.5 text-xs font-medium ${
+                  newsDriftActive
+                    ? "border-amber-500 bg-amber-500/15 text-amber-200"
+                    : "border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                Shock News Drift: {newsDriftActive ? "ON" : "OFF"}
+              </button>
+            ) : null}
           </div>
 
           <div className="mx-auto flex max-w-md flex-col gap-1.5 border-t border-slate-800 pt-4 text-xs">

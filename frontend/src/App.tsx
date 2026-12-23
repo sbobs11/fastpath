@@ -16,6 +16,7 @@ import {
   fetchTradeOutcomes,
   fetchWatchmanState,
   importRuleProfileYaml,
+  openActivePosition,
   recordTradeOutcome,
   seedDemoPortfolio,
   stageIbkrPaperPlan,
@@ -55,6 +56,7 @@ const FALLBACK_PROFILE: RuleProfile = {
   profit_target_usd: 3000.0,
   consistency_cap_pct: 50.0,
   default_risk_per_trade_usd: 150.0,
+  eval_target_r_multiple: 2.0,
   min_reward_to_risk: 1.2,
   min_contracts: 1,
   max_micro_contracts: 10,
@@ -62,6 +64,10 @@ const FALLBACK_PROFILE: RuleProfile = {
   max_concurrent_positions: 1,
   scaling_tiers: [],
   mandatory_flatten_time_et: "16:45",
+  near_target_threshold_usd: 500.0,
+  funded_near_floor_buffer_usd: 1000.0,
+  min_winning_days_for_payout: 0,
+  min_winning_day_profit_usd: 150.0,
   news_blackout_minutes: 5,
   execution_constraint: "hitl_manual_only",
 };
@@ -85,6 +91,9 @@ const FALLBACK_ACCOUNT: AccountState = {
   fx_usd_to_cad_display: 1.38,
   open_positions_count: 0,
   trades_taken_today: 0,
+  auto_lifecycle_stage: true,
+  consecutive_losses_today: 0,
+  qualifying_winning_days: 0,
 };
 
 function fmtPillMoney(val: number, showCad: boolean, fx: number): string {
@@ -111,6 +120,10 @@ export function App() {
   const [isLive, setIsLive] = useState(true);
   const [isEvaluating, setIsEvaluating] = useState(false);
   const [whyOpen, setWhyOpen] = useState(false);
+  const [newsDriftActive, setNewsDriftActive] = useState(false);
+  const [envelopeReceivedAtMs, setEnvelopeReceivedAtMs] = useState<number>(() => Date.now());
+  const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
+  const [expiredUnlocked, setExpiredUnlocked] = useState(false);
 
   const [envelope, setEnvelope] = useState<SetupEvaluationEnvelope | null>(null);
   const [inputBars, setInputBars] = useState<OHLCVBar[]>([]);
@@ -137,7 +150,16 @@ export function App() {
     mode: "single_active",
     max_correlated_accounts_per_setup: 1,
     enable_rotation_queue: false,
+    prefer_funded_on_a_plus: true,
   });
+
+  useEffect(() => {
+    if (!envelope) return;
+    const id = window.setInterval(() => {
+      setNowTickMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [envelope]);
 
   const refreshOutcomesAndAnalytics = async () => {
     const [outRes, anaRes] = await Promise.all([
@@ -220,11 +242,16 @@ export function App() {
         ? "vwap_reclaim"
         : fixtureId === "mnq_5m_bull_flag"
           ? "bull_flag"
-          : fixtureId === "mnq_5m_orb_clean" ||
-              fixtureId === "mnq_5m_wick_trap_chop" ||
-              fixtureId === "nq_5m_wide_atr_downshift"
-            ? "orb_15m"
-            : patternId;
+          : fixtureId === "mnq_5m_opening_drive_high_vol"
+            ? "opening_drive_bos"
+            : fixtureId === "mnq_5m_fair_price_reversion"
+              ? "fair_price_reversion"
+              : fixtureId === "mnq_5m_orb_clean" ||
+                  fixtureId === "mnq_5m_wick_trap_chop" ||
+                  fixtureId === "nq_5m_wide_atr_downshift"
+                ? "orb_15m"
+                : patternId;
+    const defaultSliceLen = fixtureId === "mnq_5m_opening_drive_high_vol" ? 3 : 8;
     const useMultiAccount =
       !accountOverride && routingPolicy.mode === "multi_account_tailored";
     try {
@@ -234,8 +261,9 @@ export function App() {
         pattern_id: reqPattern,
         min_grade: minGrade,
         slack_enabled: slackEnabled,
+        unexpected_news_repricing: newsDriftActive,
         fixture_id: fixtureId,
-        slice_len: 8,
+        slice_len: defaultSliceLen,
         ...(useMultiAccount
           ? { routing_policy: routingPolicy }
           : { account_state: accountOverride ?? activeAccount }),
@@ -245,7 +273,11 @@ export function App() {
       setInputBars(res.data.input_bars);
       setPatternId(reqPattern);
       if (res.data.detected && res.data.envelope) {
+        const nowMs = Date.now();
         setEnvelope(res.data.envelope);
+        setEnvelopeReceivedAtMs(nowMs);
+        setNowTickMs(nowMs);
+        setExpiredUnlocked(false);
         setAlertTimeEt("10:05 ET");
         setSymbol(reqSymbol);
         if (useMultiAccount || routingPolicy.enable_rotation_queue) {
@@ -414,15 +446,37 @@ export function App() {
       Math.round((targetAccount.current_balance_usd + delta) * 100) / 100
     );
     const nextHwm = Math.max(targetAccount.high_water_mark_usd, nextBalance);
-    const rawFloor = nextHwm - (targetProfile.max_trailing_drawdown_usd ?? 2000);
+    const floor =
+      targetProfile.trailing_drawdown_mode === "static"
+        ? targetProfile.starting_equity_usd - (targetProfile.max_trailing_drawdown_usd ?? 2500)
+        : (() => {
+            const rawFloor = nextHwm - (targetProfile.max_trailing_drawdown_usd ?? 2000);
+            return targetProfile.drawdown_lock_equity_usd != null
+              ? Math.min(rawFloor, targetProfile.drawdown_lock_equity_usd)
+              : rawFloor;
+          })();
+    const nextOpen =
+      kind !== "SKIP" && targetAccount.active_position
+        ? Math.max(0, targetAccount.open_positions_count - 1)
+        : targetAccount.open_positions_count;
+    const nextStreak =
+      kind === "LOSS"
+        ? (targetAccount.consecutive_losses_today ?? 0) + 1
+        : kind === "WIN"
+          ? 0
+          : (targetAccount.consecutive_losses_today ?? 0);
     const next: AccountState = {
       ...targetAccount,
       current_balance_usd: nextBalance,
       high_water_mark_usd: nextHwm,
       realized_daily_pnl_usd: nextDaily,
+      unrealized_open_pnl_usd: nextOpen === 0 ? 0 : targetAccount.unrealized_open_pnl_usd,
+      open_positions_count: nextOpen,
+      active_position: kind === "SKIP" ? targetAccount.active_position : null,
       remaining_daily_loss_usd: Math.round(targetProfile.max_daily_loss_usd + nextDaily),
-      distance_to_drawdown_floor_usd: Math.round(nextBalance - rawFloor),
+      distance_to_drawdown_floor_usd: Math.round(nextBalance - floor),
       trades_taken_today: targetAccount.trades_taken_today + (kind === "SKIP" ? 0 : 1),
+      consecutive_losses_today: nextStreak,
     };
     if (outRes.source === "offline") {
       if (targetAccount.account_id === activeAccount.account_id) {
@@ -464,6 +518,109 @@ export function App() {
     link.remove();
     URL.revokeObjectURL(url);
   };
+
+  const handleMarkTaken = async (planOverride?: TailoredOrderPlan) => {
+    const plan = planOverride ?? envelope?.account_plans[0];
+    if (!plan || !envelope) return;
+    const res = await openActivePosition({
+      plan,
+      proof_id: envelope.setup.proof_id,
+      pattern_id: envelope.setup.pattern_id,
+      setup_grade: envelope.setup.setup_grade,
+      predicted_probability: envelope.setup.calibrated_probability,
+      symbol: envelope.setup.symbol,
+      direction: envelope.setup.direction === "short" ? "short" : "long",
+    });
+    setDataSource(res.source);
+    setAccounts((prev) =>
+      prev.map((a) => (a.account_id === res.data.account_id ? res.data : a))
+    );
+    if (res.data.account_id === activeAccount.account_id) {
+      setActiveAccount(res.data);
+    }
+    setHeartbeat(`Marked ${plan.account_label} in-flight (${plan.recommended_contracts}x ${plan.execution_symbol}).`);
+  };
+
+  const handleCloseActivePosition = async (kind: "WIN" | "LOSS") => {
+    const pos = activeAccount.active_position;
+    if (!pos) return;
+    const delta = kind === "WIN" ? pos.projected_reward_usd : -pos.dollar_risk_usd;
+    const realizedR = kind === "WIN" ? pos.applied_r_multiple : -1.0;
+    const status = kind === "WIN" ? "TAKEN_WIN" : "TAKEN_LOSS";
+    const outRes = await recordTradeOutcome({
+      account_id: activeAccount.account_id,
+      setup_id: pos.setup_id,
+      plan_id: pos.plan_id,
+      proof_id: pos.proof_id,
+      symbol: pos.symbol,
+      execution_symbol: pos.execution_symbol,
+      pattern_id: pos.pattern_id,
+      setup_grade: pos.setup_grade,
+      predicted_probability: pos.predicted_probability,
+      status,
+      contracts: pos.contracts,
+      planned_entry_price: pos.entry_price,
+      actual_fill_price: pos.entry_price,
+      actual_exit_price: kind === "WIN" ? pos.take_profit_price : pos.stop_loss_price,
+      slippage_ticks: 0,
+      fees_usd: 0,
+      realized_pnl_usd: delta,
+      realized_r_multiple: realizedR,
+      adherence_tags: ["followed_plan"],
+    });
+    setDataSource(outRes.source);
+    if (outRes.source === "offline") {
+      const nextDaily = Math.round((activeAccount.realized_daily_pnl_usd + delta) * 100) / 100;
+      const nextBalance = Math.max(
+        1,
+        Math.round((activeAccount.current_balance_usd + delta) * 100) / 100
+      );
+      const nextHwm = Math.max(activeAccount.high_water_mark_usd, nextBalance);
+      const floor =
+        activeProfile.trailing_drawdown_mode === "static"
+          ? activeProfile.starting_equity_usd - (activeProfile.max_trailing_drawdown_usd ?? 2500)
+          : nextHwm - (activeProfile.max_trailing_drawdown_usd ?? 2000);
+      await persistAccount({
+        ...activeAccount,
+        current_balance_usd: nextBalance,
+        high_water_mark_usd: nextHwm,
+        realized_daily_pnl_usd: nextDaily,
+        unrealized_open_pnl_usd: 0,
+        open_positions_count: Math.max(0, activeAccount.open_positions_count - 1),
+        active_position: null,
+        remaining_daily_loss_usd: Math.round(activeProfile.max_daily_loss_usd + nextDaily),
+        distance_to_drawdown_floor_usd: Math.round(nextBalance - floor),
+        trades_taken_today: activeAccount.trades_taken_today + 1,
+        consecutive_losses_today:
+          kind === "LOSS" ? (activeAccount.consecutive_losses_today ?? 0) + 1 : 0,
+      });
+    } else {
+      const stateRes = await fetchWatchmanState();
+      setActiveAccount(stateRes.data.active_account);
+      if (stateRes.data.accounts && stateRes.data.accounts.length > 0) {
+        setAccounts(stateRes.data.accounts);
+      }
+    }
+    await refreshOutcomesAndAnalytics();
+    setEnvelope(null);
+    setHeartbeat(
+      `Closed open ${pos.contracts}x ${pos.execution_symbol} (${kind === "WIN" ? "Won" : "Lost"}) — back on watch.`
+    );
+  };
+
+  const remainingValiditySec = useMemo(() => {
+    if (!envelope) return 180;
+    const setup = envelope.setup;
+    const windowSec = setup.validity_window_seconds ?? 180;
+    const evalMs = Date.parse(setup.evaluated_at_utc);
+    const deadlineMs =
+      !Number.isNaN(evalMs) && Math.abs(envelopeReceivedAtMs - evalMs) <= windowSec * 4 * 1000
+        ? setup.valid_until_utc
+          ? Date.parse(setup.valid_until_utc)
+          : evalMs + windowSec * 1000
+        : envelopeReceivedAtMs + windowSec * 1000;
+    return Math.max(0, Math.ceil((deadlineMs - nowTickMs) / 1000));
+  }, [envelope, envelopeReceivedAtMs, nowTickMs]);
 
   const handleStageIbkr = async (planOverride?: TailoredOrderPlan) => {
     const plan = planOverride ?? envelope?.account_plans[0];
@@ -650,15 +807,21 @@ export function App() {
             isEvaluating={isEvaluating}
             activeAccount={activeAccount}
             activeProfile={activeProfile}
+            accounts={accounts}
             envelope={envelope}
             inputBars={inputBars}
             heartbeatMessage={heartbeat}
             alertTimeEt={alertTimeEt}
             whyOpen={whyOpen}
+            newsDriftActive={newsDriftActive}
+            remainingValiditySec={remainingValiditySec}
+            expiredUnlocked={expiredUnlocked}
             ibkrStatus={ibkrStatus}
             ibkrStageMessage={ibkrStageMessage}
             onTogglePause={() => setIsLive((prev) => !prev)}
             onToggleWhy={() => setWhyOpen((prev) => !prev)}
+            onToggleNewsDrift={() => setNewsDriftActive((prev) => !prev)}
+            onUnlockExpired={() => setExpiredUnlocked(true)}
             onBackToWatch={() => {
               setIbkrStageMessage(null);
               setEnvelope(null);
@@ -673,6 +836,8 @@ export function App() {
               setIbkrStageMessage(null);
               void handleLogOutcome(kind, planOverride);
             }}
+            onCloseActivePosition={(kind) => void handleCloseActivePosition(kind)}
+            onMarkTaken={(planOverride) => void handleMarkTaken(planOverride)}
             onStageIbkr={(planOverride) => void handleStageIbkr(planOverride)}
           />
         ) : (
@@ -720,6 +885,7 @@ export function App() {
         isOpen={proofOpen}
         record={proofRecord}
         error={proofError}
+        isLiveApi={dataSource === "live"}
         onClose={() => setProofOpen(false)}
       />
 

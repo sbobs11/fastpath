@@ -414,7 +414,18 @@ FuturesRootSymbol = Literal["MNQ", "NQ", "MES", "ES"]
 RollScheduleKind = Literal["cme_quarterly_equity_index", "nymex_monthly"]
 CurrencyCode = Literal["USD", "CAD"]
 DisplayCurrencyMode = Literal["USD_ONLY", "USD_WITH_CAD"]
-ClassicPatternId = Literal["orb_15m", "vwap_reclaim", "bull_flag"]
+ClassicPatternId = Literal[
+    "orb_15m",
+    "vwap_reclaim",
+    "bull_flag",
+    "opening_drive_bos",
+    "fair_price_reversion",
+]
+VolatilityBracketTier = Literal["standard_25_38", "expanded_50_76"]
+ActiveBracketStatus = Literal["OPEN", "STOP_HIT", "TARGET_HIT"]
+PositionDirection = Literal["long", "short"]
+ContractSizeTier = Literal["MICRO", "MINI"]
+Stage2VisionVerdict = Literal["CONFIRMED", "WEAK_STRUCTURE_CAUTION", "VETO_VISUAL_TRAP"]
 SetupTimeframe = Literal["1m", "5m", "15m"]
 SetupGrade = Literal["A+", "A", "B+", "B", "PASS"]
 MarketRegimeTag = Literal[
@@ -446,6 +457,7 @@ AccountRoutingDecision = Literal[
     "DOWNSIZED_FOR_STATE",
     "SKIP_CONSISTENCY_GUARD",
     "SKIP_BUFFER_PRESERVATION",
+    "SKIP_SETUP_GRADE_FOR_STAGE",
     "QUEUED_ROTATION_GUARD",
     "BLOCKED_CIRCUIT_BREAKER",
 ]
@@ -567,6 +579,43 @@ class MultiTimeframeContext(BaseModel):
     nearest_1h_support: float | None = Field(default=None, gt=0.0)
     prior_day_high: float | None = Field(default=None, gt=0.0)
     prior_day_low: float | None = Field(default=None, gt=0.0)
+    fair_price_anchor: float | None = Field(default=None, gt=0.0)
+    opening_candle_range_pts: float | None = Field(default=None, ge=0.0)
+    volatility_bracket_tier: VolatilityBracketTier | None = None
+    fair_price_relocated: bool = False
+    consolidation_box_high: float | None = Field(default=None, gt=0.0)
+    consolidation_box_low: float | None = Field(default=None, gt=0.0)
+    bos_pivot_price: float | None = Field(default=None, gt=0.0)
+    swing_prominence_pts: float | None = Field(default=None, ge=0.0)
+    extension_efficiency: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+class ActivePositionState(BaseModel):
+    """Tracks an in-flight manual position for layering protection and intraday HWM."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    plan_id: str = Field(min_length=1)
+    setup_id: str = Field(min_length=1)
+    proof_id: str = Field(min_length=1)
+    pattern_id: ClassicPatternId
+    setup_grade: SetupGrade
+    predicted_probability: float = Field(default=0.70, ge=0.0, le=1.0)
+    symbol: FuturesRootSymbol
+    execution_symbol: FuturesRootSymbol
+    direction: PositionDirection
+    contracts: int = Field(ge=1)
+    entry_price: float = Field(gt=0.0)
+    stop_loss_price: float = Field(gt=0.0)
+    take_profit_price: float = Field(gt=0.0)
+    applied_r_multiple: float = Field(gt=0.0)
+    dollar_risk_usd: float = Field(ge=0.0)
+    projected_reward_usd: float = Field(ge=0.0)
+    opened_at_utc: datetime
+    peak_favorable_price: float = Field(gt=0.0)
+    peak_unrealized_pnl_usd: float = Field(default=0.0, ge=0.0)
+    current_unrealized_pnl_usd: float = 0.0
+    bracket_hit_status: ActiveBracketStatus = "OPEN"
 
 
 class ScheduledCatalystWindow(BaseModel):
@@ -609,6 +658,8 @@ class TradeSetup(BaseModel):
     htf_context: MultiTimeframeContext | None = None
     thesis_summary: str = Field(min_length=1)
     bear_risks: list[str] = Field(default_factory=list)
+    validity_window_seconds: int = Field(default=180, ge=15, le=3600)
+    valid_until_utc: datetime | None = None
 
     @model_validator(mode="after")
     def _validate_entry_zone(self) -> Self:
@@ -647,6 +698,7 @@ class RuleProfile(BaseModel):
     profit_target_usd: float | None = Field(default=None, gt=0.0)
     consistency_cap_pct: float | None = Field(default=None, gt=0.0, le=100.0)
     default_risk_per_trade_usd: float = Field(default=150.0, gt=0.0)
+    eval_target_r_multiple: float = Field(default=2.0, ge=0.5)
     min_reward_to_risk: float = Field(default=1.2, ge=0.5)
     min_contracts: int = Field(default=1, ge=1)
     max_micro_contracts: int = Field(default=10, ge=1)
@@ -654,6 +706,14 @@ class RuleProfile(BaseModel):
     max_concurrent_positions: int = Field(default=1, ge=1)
     scaling_tiers: list[ScalingTier] = Field(default_factory=list)
     mandatory_flatten_time_et: str | None = "16:45"
+    session_cutoff_time_et: str | None = None
+    max_trades_per_day: int | None = Field(default=None, ge=1)
+    max_consecutive_losses_per_day: int | None = Field(default=None, ge=1)
+    near_target_threshold_usd: float = Field(default=500.0, gt=0.0)
+    funded_near_floor_buffer_usd: float = Field(default=1000.0, gt=0.0)
+    funded_payout_buffer_usd: float | None = Field(default=None, gt=0.0)
+    min_winning_days_for_payout: int = Field(default=0, ge=0)
+    min_winning_day_profit_usd: float = Field(default=150.0, gt=0.0)
     news_blackout_minutes: int = Field(default=0, ge=0)
     execution_constraint: ExecutionConstraint = "hitl_manual_only"
 
@@ -695,6 +755,10 @@ class AccountState(BaseModel):
     fx_usd_to_cad_display: float = Field(default=1.38, gt=0.0)
     open_positions_count: int = Field(default=0, ge=0)
     trades_taken_today: int = Field(default=0, ge=0)
+    auto_lifecycle_stage: bool = True
+    consecutive_losses_today: int = Field(default=0, ge=0)
+    qualifying_winning_days: int = Field(default=0, ge=0)
+    active_position: ActivePositionState | None = None
     last_routed_setup_at_utc: datetime | None = None
 
 
@@ -707,6 +771,7 @@ class PortfolioRoutingPolicy(BaseModel):
     max_correlated_accounts_per_setup: int = Field(default=1, ge=1)
     max_portfolio_dollar_risk_usd: float | None = Field(default=None, gt=0.0)
     enable_rotation_queue: bool = False
+    prefer_funded_on_a_plus: bool = True
 
 
 class TailoredOrderPlan(BaseModel):
@@ -737,6 +802,10 @@ class TailoredOrderPlan(BaseModel):
     post_stop_daily_buffer_usd: float
     post_stop_dd_buffer_usd: float
     tailoring_rationale: str = Field(min_length=1)
+    platform_target: PlatformTarget = "generic"
+    contract_tier: ContractSizeTier = "MICRO"
+    worst_acceptable_entry_price: float | None = Field(default=None, gt=0.0)
+    atm_template_hint: str | None = None
     order_ticket_draft: OrderTicketDraft | None = None
 
     @model_validator(mode="after")
@@ -826,6 +895,9 @@ class ProvenanceRecord(BaseModel):
     stage0_trace: str = Field(min_length=1)
     stage1_decision: DecisionBatchResult | None = None
     stage2_prompt_sha256: str | None = None
+    stage2_chart_sha256: str | None = None
+    stage2_vision_verdict: Stage2VisionVerdict | None = None
+    stage2_vision_notes: str | None = None
     tokens_spent: int = Field(default=0, ge=0)
     account_evaluation_traces: list[str] = Field(default_factory=list)
 

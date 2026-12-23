@@ -1,13 +1,21 @@
+import { useEffect, useState } from "react";
 import { ProvenanceRecord } from "../types/contracts";
 
 interface ProofModalProps {
   isOpen: boolean;
   record: ProvenanceRecord | null;
   error: string | null;
+  isLiveApi?: boolean;
   onClose: () => void;
 }
 
-export function ProofModal({ isOpen, record, error, onClose }: ProofModalProps) {
+export function ProofModal({ isOpen, record, error, isLiveApi = false, onClose }: ProofModalProps) {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [record?.proof_id]);
+
   if (!isOpen) {
     return null;
   }
@@ -85,8 +93,44 @@ export function ProofModal({ isOpen, record, error, onClose }: ProofModalProps) 
             ) : null}
 
             {record.stage2_prompt_sha256 ? (
-              <div className="font-mono text-xs text-slate-400">
-                stage2_prompt_sha256: {record.stage2_prompt_sha256.slice(0, 16)}…
+              <div className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/70 p-3.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-slate-300">
+                    Stage 2 Chart Vision &amp; Bear Critique
+                  </span>
+                  {record.stage2_vision_verdict ? (
+                    <span
+                      className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-medium ${
+                        record.stage2_vision_verdict === "VETO_VISUAL_TRAP"
+                          ? "bg-rose-500/15 text-rose-300"
+                          : record.stage2_vision_verdict === "WEAK_STRUCTURE_CAUTION"
+                            ? "bg-amber-500/15 text-amber-300"
+                            : "bg-emerald-500/15 text-emerald-300"
+                      }`}
+                    >
+                      {record.stage2_vision_verdict}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="font-mono text-[11px] text-slate-400">
+                  stage2_prompt_sha256: {record.stage2_prompt_sha256.slice(0, 16)}…
+                  {record.stage2_chart_sha256
+                    ? ` · chart_sha256: ${record.stage2_chart_sha256.slice(0, 12)}…`
+                    : ""}
+                </div>
+                {record.stage2_vision_notes ? (
+                  <p className="text-xs leading-relaxed text-slate-300">
+                    {record.stage2_vision_notes}
+                  </p>
+                ) : null}
+                {isLiveApi && !imgFailed ? (
+                  <img
+                    src={`/api/proof/${encodeURIComponent(record.proof_id)}/chart.png`}
+                    alt="Annotated Stage 2 setup chart"
+                    onError={() => setImgFailed(true)}
+                    className="mt-2 w-full rounded border border-slate-800"
+                  />
+                ) : null}
               </div>
             ) : null}
 

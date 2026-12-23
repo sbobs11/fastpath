@@ -497,8 +497,36 @@ export const ClassicPatternIdSchema = z.enum([
   "orb_15m",
   "vwap_reclaim",
   "bull_flag",
+  "opening_drive_bos",
+  "fair_price_reversion",
 ]);
 export type ClassicPatternId = z.infer<typeof ClassicPatternIdSchema>;
+
+export const VolatilityBracketTierSchema = z.enum([
+  "standard_25_38",
+  "expanded_50_76",
+]);
+export type VolatilityBracketTier = z.infer<typeof VolatilityBracketTierSchema>;
+
+export const ActiveBracketStatusSchema = z.enum([
+  "OPEN",
+  "STOP_HIT",
+  "TARGET_HIT",
+]);
+export type ActiveBracketStatus = z.infer<typeof ActiveBracketStatusSchema>;
+
+export const PositionDirectionSchema = z.enum(["long", "short"]);
+export type PositionDirection = z.infer<typeof PositionDirectionSchema>;
+
+export const ContractSizeTierSchema = z.enum(["MICRO", "MINI"]);
+export type ContractSizeTier = z.infer<typeof ContractSizeTierSchema>;
+
+export const Stage2VisionVerdictSchema = z.enum([
+  "CONFIRMED",
+  "WEAK_STRUCTURE_CAUTION",
+  "VETO_VISUAL_TRAP",
+]);
+export type Stage2VisionVerdict = z.infer<typeof Stage2VisionVerdictSchema>;
 
 export const SetupTimeframeSchema = z.enum(["1m", "5m", "15m"]);
 export type SetupTimeframe = z.infer<typeof SetupTimeframeSchema>;
@@ -552,6 +580,7 @@ export const AccountRoutingDecisionSchema = z.enum([
   "DOWNSIZED_FOR_STATE",
   "SKIP_CONSISTENCY_GUARD",
   "SKIP_BUFFER_PRESERVATION",
+  "SKIP_SETUP_GRADE_FOR_STAGE",
   "QUEUED_ROTATION_GUARD",
   "BLOCKED_CIRCUIT_BREAKER",
 ]);
@@ -649,9 +678,45 @@ export const MultiTimeframeContextSchema = z
     nearest_1h_support: z.number().positive().nullable().optional(),
     prior_day_high: z.number().positive().nullable().optional(),
     prior_day_low: z.number().positive().nullable().optional(),
+    fair_price_anchor: z.number().positive().nullable().optional(),
+    opening_candle_range_pts: z.number().min(0).nullable().optional(),
+    volatility_bracket_tier: VolatilityBracketTierSchema.nullable().optional(),
+    fair_price_relocated: z.boolean().default(false),
+    consolidation_box_high: z.number().positive().nullable().optional(),
+    consolidation_box_low: z.number().positive().nullable().optional(),
+    bos_pivot_price: z.number().positive().nullable().optional(),
+    swing_prominence_pts: z.number().min(0).nullable().optional(),
+    extension_efficiency: z.number().min(0).max(1).nullable().optional(),
   })
   .strict();
 export type MultiTimeframeContext = z.infer<typeof MultiTimeframeContextSchema>;
+
+export const ActivePositionStateSchema = z
+  .object({
+    plan_id: z.string().min(1),
+    setup_id: z.string().min(1),
+    proof_id: z.string().min(1),
+    pattern_id: ClassicPatternIdSchema,
+    setup_grade: SetupGradeSchema,
+    predicted_probability: z.number().min(0).max(1).default(0.7),
+    symbol: FuturesRootSymbolSchema,
+    execution_symbol: FuturesRootSymbolSchema,
+    direction: PositionDirectionSchema,
+    contracts: z.number().int().min(1),
+    entry_price: z.number().positive(),
+    stop_loss_price: z.number().positive(),
+    take_profit_price: z.number().positive(),
+    applied_r_multiple: z.number().positive(),
+    dollar_risk_usd: z.number().min(0),
+    projected_reward_usd: z.number().min(0),
+    opened_at_utc: z.string().min(1),
+    peak_favorable_price: z.number().positive(),
+    peak_unrealized_pnl_usd: z.number().min(0).default(0),
+    current_unrealized_pnl_usd: z.number().default(0),
+    bracket_hit_status: ActiveBracketStatusSchema.default("OPEN"),
+  })
+  .strict();
+export type ActivePositionState = z.infer<typeof ActivePositionStateSchema>;
 
 export const ScheduledCatalystWindowSchema = z
   .object({
@@ -688,6 +753,8 @@ export const TradeSetupSchema = z
     htf_context: MultiTimeframeContextSchema.nullable().optional(),
     thesis_summary: z.string().min(1),
     bear_risks: z.array(z.string()).default([]),
+    validity_window_seconds: z.number().int().min(15).max(3600).default(180),
+    valid_until_utc: z.string().nullable().optional(),
   })
   .strict()
   .superRefine((data, ctx) => {
@@ -727,6 +794,7 @@ export const RuleProfileSchema = z
     profit_target_usd: z.number().positive().nullable().optional(),
     consistency_cap_pct: z.number().positive().max(100).nullable().optional(),
     default_risk_per_trade_usd: z.number().positive().default(150.0),
+    eval_target_r_multiple: z.number().min(0.5).default(2.0),
     min_reward_to_risk: z.number().min(0.5).default(1.2),
     min_contracts: z.number().int().min(1).default(1),
     max_micro_contracts: z.number().int().min(1).default(10),
@@ -734,6 +802,14 @@ export const RuleProfileSchema = z
     max_concurrent_positions: z.number().int().min(1).default(1),
     scaling_tiers: z.array(ScalingTierSchema).default([]),
     mandatory_flatten_time_et: z.string().nullable().optional().default("16:45"),
+    session_cutoff_time_et: z.string().nullable().optional(),
+    max_trades_per_day: z.number().int().min(1).nullable().optional(),
+    max_consecutive_losses_per_day: z.number().int().min(1).nullable().optional(),
+    near_target_threshold_usd: z.number().positive().default(500.0),
+    funded_near_floor_buffer_usd: z.number().positive().default(1000.0),
+    funded_payout_buffer_usd: z.number().positive().nullable().optional(),
+    min_winning_days_for_payout: z.number().int().min(0).default(0),
+    min_winning_day_profit_usd: z.number().positive().default(150.0),
     news_blackout_minutes: z.number().int().min(0).default(0),
     execution_constraint: ExecutionConstraintSchema.default("hitl_manual_only"),
   })
@@ -784,6 +860,10 @@ export const AccountStateSchema = z
     fx_usd_to_cad_display: z.number().positive().default(1.38),
     open_positions_count: z.number().int().min(0).default(0),
     trades_taken_today: z.number().int().min(0).default(0),
+    auto_lifecycle_stage: z.boolean().default(true),
+    consecutive_losses_today: z.number().int().min(0).default(0),
+    qualifying_winning_days: z.number().int().min(0).default(0),
+    active_position: ActivePositionStateSchema.nullable().optional(),
     last_routed_setup_at_utc: z.string().nullable().optional(),
   })
   .strict();
@@ -795,6 +875,7 @@ export const PortfolioRoutingPolicySchema = z
     max_correlated_accounts_per_setup: z.number().int().min(1).default(1),
     max_portfolio_dollar_risk_usd: z.number().positive().nullable().optional(),
     enable_rotation_queue: z.boolean().default(false),
+    prefer_funded_on_a_plus: z.boolean().default(true),
   })
   .strict();
 export type PortfolioRoutingPolicy = z.infer<
@@ -826,6 +907,10 @@ export const TailoredOrderPlanSchema = z
     post_stop_daily_buffer_usd: z.number(),
     post_stop_dd_buffer_usd: z.number(),
     tailoring_rationale: z.string().min(1),
+    platform_target: PlatformTargetSchema.default("generic"),
+    contract_tier: ContractSizeTierSchema.default("MICRO"),
+    worst_acceptable_entry_price: z.number().positive().nullable().optional(),
+    atm_template_hint: z.string().nullable().optional(),
     order_ticket_draft: OrderTicketDraftSchema.nullable().optional(),
   })
   .strict()
@@ -930,6 +1015,9 @@ export const ProvenanceRecordSchema = z
     stage0_trace: z.string().min(1),
     stage1_decision: DecisionBatchResultSchema.nullable().optional(),
     stage2_prompt_sha256: z.string().nullable().optional(),
+    stage2_chart_sha256: z.string().nullable().optional(),
+    stage2_vision_verdict: Stage2VisionVerdictSchema.nullable().optional(),
+    stage2_vision_notes: z.string().nullable().optional(),
     tokens_spent: z.number().int().min(0).default(0),
     account_evaluation_traces: z.array(z.string()).default([]),
   })
