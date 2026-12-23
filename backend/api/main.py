@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 
 import yaml
@@ -11,15 +12,19 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 
+from backend.adapters.ibkr_paper import IBKRPaperAdapter
 from backend.adapters.mock_broker import MockBrokerAdapter
 from backend.adapters.tradingview_webhook import TradingViewWebhookAdapter
+from backend.ai.bear_critique import BearCritiqueEngine
 from backend.ai.gateway import LiteLLMGateway
 from backend.api.routes import AppContainer
 from backend.api.routes.analysis import router as analysis_router
 from backend.api.routes.extensions import router as extensions_router
 from backend.api.routes.providers import router as providers_router
 from backend.api.routes.strategies import router as strategies_router
+from backend.api.routes.watchman import router as watchman_router
 from backend.api.routes.webhooks import router as webhooks_router
+from backend.core.account_evaluator import AccountEvaluator, load_rule_profile_yaml
 from backend.core.risk_engine import (
     RiskEngine,
     load_risk_profile_yaml,
@@ -27,12 +32,23 @@ from backend.core.risk_engine import (
 )
 from backend.core.schemas import (
     AccountRiskProfile,
+    AccountState,
     ExtensionManifest,
     LLMRouteConfig,
+    PortfolioRoutingPolicy,
+    RuleProfile,
     StrategyDefinition,
 )
-from backend.db.models import CustomExtensionRow, CustomStrategyRow, LLMRouteRow
+from backend.core.setup_engine import SetupEngine
+from backend.db.models import (
+    AccountStateRow,
+    CustomExtensionRow,
+    CustomStrategyRow,
+    LLMRouteRow,
+    RuleProfileRow,
+)
 from backend.db.session import create_session_factory
+from backend.extensions.notifications import NotificationDispatcher
 from backend.extensions.registry import ExtensionRegistry
 from backend.mcp.manager import MCPClientManager
 from backend.mcp.server import FastPathMCPServer
@@ -68,6 +84,48 @@ def _load_presets(
     return strategies, risk_profiles
 
 
+def _load_rule_profiles(rule_profiles_dir: Path) -> dict[str, RuleProfile]:
+    profiles: dict[str, RuleProfile] = {}
+    if not rule_profiles_dir.exists() or not rule_profiles_dir.is_dir():
+        return profiles
+    for path in sorted(
+        list(rule_profiles_dir.glob("*.yaml")) + list(rule_profiles_dir.glob("*.yml"))
+    ):
+        profile = load_rule_profile_yaml(path)
+        profiles[profile.profile_id] = profile
+    return profiles
+
+
+def _default_v1_account(rule_profiles: dict[str, RuleProfile]) -> AccountState:
+    default_profile_id = (
+        "prop_topstep_50k"
+        if "prop_topstep_50k" in rule_profiles
+        else next(iter(rule_profiles.keys()), "prop_topstep_50k")
+    )
+    label = (
+        rule_profiles[default_profile_id].display_name
+        if default_profile_id in rule_profiles
+        else "Topstep 50K Combine"
+    )
+    return AccountState(
+        account_id="acc-v1-primary",
+        label=label,
+        rule_profile_id=default_profile_id,
+        account_stage="EVAL_FRESH",
+        enabled_for_scanning=True,
+        priority_rank=1,
+        current_balance_usd=50400.0,
+        high_water_mark_usd=50800.0,
+        realized_daily_pnl_usd=-150.0,
+        unrealized_open_pnl_usd=0.0,
+        distance_to_drawdown_floor_usd=1600.0,
+        remaining_daily_loss_usd=850.0,
+        remaining_to_target_usd=2600.0,
+        display_currency="USD_WITH_CAD",
+        fx_usd_to_cad_display=1.38,
+    )
+
+
 def create_app(
     db_url: str | None = None,
     presets_dir: Path | None = None,
@@ -84,14 +142,20 @@ def create_app(
     resolved_presets_dir = (
         presets_dir if presets_dir is not None else (root / "strategies" / "presets")
     )
+    resolved_rule_profiles_dir = root / "strategies" / "rule_profiles"
 
     engine, session_factory = create_session_factory(resolved_db_url)
     gateway = LiteLLMGateway()
     broker = MockBrokerAdapter()
+    ibkr_paper = IBKRPaperAdapter.from_env()
     charting = TradingViewWebhookAdapter()
     risk_engine = RiskEngine()
+    setup_engine = SetupEngine(bear_critique_engine=BearCritiqueEngine(gateway=gateway))
+    account_evaluator = AccountEvaluator()
+    notification_dispatcher = NotificationDispatcher()
     mcp_manager = MCPClientManager(config_path=mcp_config_path)
     strategies, risk_profiles = _load_presets(resolved_presets_dir)
+    rule_profiles = _load_rule_profiles(resolved_rule_profiles_dir)
     extension_registry = ExtensionRegistry(
         gateway=gateway,
         broker=broker,
@@ -99,6 +163,7 @@ def create_app(
         mcp_manager=mcp_manager,
     )
 
+    active_account_id = "acc-v1-primary"
     with session_factory() as session:
         saved_routes = session.scalars(select(LLMRouteRow)).all()
         for route_row in saved_routes:
@@ -119,6 +184,32 @@ def create_app(
             manifest = ExtensionManifest.model_validate_json(ext_row.payload_json)
             extension_registry.register_external_scorer(manifest)
 
+        saved_rule_profiles = session.scalars(select(RuleProfileRow)).all()
+        for rp_row in saved_rule_profiles:
+            rp = RuleProfile.model_validate_json(rp_row.payload_json)
+            rule_profiles[rp.profile_id] = rp
+
+        existing_accounts = session.scalars(
+            select(AccountStateRow).order_by(AccountStateRow.priority_rank)
+        ).all()
+        if existing_accounts:
+            active_account_id = existing_accounts[0].account_id
+        else:
+            default_acc = _default_v1_account(rule_profiles)
+            active_account_id = default_acc.account_id
+            session.add(
+                AccountStateRow(
+                    account_id=default_acc.account_id,
+                    rule_profile_id=default_acc.rule_profile_id,
+                    account_stage=default_acc.account_stage,
+                    enabled_for_scanning=default_acc.enabled_for_scanning,
+                    priority_rank=default_acc.priority_rank,
+                    updated_at_utc=datetime.now(UTC),
+                    payload_json=default_acc.model_dump_json(),
+                )
+            )
+            session.commit()
+
     mcp_server = FastPathMCPServer(
         extension_registry=extension_registry,
         gateway=gateway,
@@ -134,6 +225,7 @@ def create_app(
         session_factory=session_factory,
         gateway=gateway,
         broker=broker,
+        ibkr_paper=ibkr_paper,
         charting=charting,
         risk_engine=risk_engine,
         mcp_manager=mcp_manager,
@@ -141,7 +233,28 @@ def create_app(
         mcp_server=mcp_server,
         strategies=strategies,
         risk_profiles=risk_profiles,
+        setup_engine=setup_engine,
+        account_evaluator=account_evaluator,
+        rule_profiles=rule_profiles,
+        active_account_id=active_account_id,
+        notification_dispatcher=notification_dispatcher,
+        routing_policy=PortfolioRoutingPolicy(
+            mode="single_active",
+            max_correlated_accounts_per_setup=1,
+            enable_rotation_queue=False,
+        ),
     )
+
+    extra_cors = [
+        origin.strip()
+        for origin in os.environ.get("FASTPATH_CORS_ORIGINS", "").split(",")
+        if origin.strip()
+    ]
+    allow_origins = [
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        *extra_cors,
+    ]
 
     application = FastAPI(
         title="FastPath API",
@@ -153,10 +266,7 @@ def create_app(
     )
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=[
-            "http://localhost:5173",
-            "http://127.0.0.1:5173",
-        ],
+        allow_origins=allow_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -176,8 +286,10 @@ def create_app(
     application.include_router(analysis_router)
     application.include_router(webhooks_router)
     application.include_router(extensions_router)
+    application.include_router(watchman_router)
 
     return application
 
 
 app = create_app()
+

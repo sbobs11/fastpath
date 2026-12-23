@@ -12,9 +12,19 @@ from sqlalchemy.pool import StaticPool
 from backend.db.models import Base
 
 
+def normalize_database_url(db_url: str) -> str:
+    """Normalize Supabase/PostgreSQL URLs to use SQLAlchemy's psycopg v3 driver."""
+    if db_url.startswith("postgres://"):
+        return "postgresql+psycopg://" + db_url[len("postgres://") :]
+    if db_url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + db_url[len("postgresql://") :]
+    return db_url
+
+
 def create_session_factory(db_url: str) -> tuple[Engine, sessionmaker[Session]]:
     """Create a SQLAlchemy engine, initialize tables, and return (engine, sessionmaker)."""
-    url = make_url(db_url)
+    normalized_url = normalize_database_url(db_url)
+    url = make_url(normalized_url)
     if url.drivername.startswith("sqlite"):
         db_name = url.database
         is_memory = not db_name or db_name == ":memory:"
@@ -22,17 +32,17 @@ def create_session_factory(db_url: str) -> tuple[Engine, sessionmaker[Session]]:
             Path(db_name).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
         if is_memory:
             engine = create_engine(
-                db_url,
+                normalized_url,
                 connect_args={"check_same_thread": False},
                 poolclass=StaticPool,
             )
         else:
             engine = create_engine(
-                db_url,
+                normalized_url,
                 connect_args={"check_same_thread": False},
             )
     else:
-        engine = create_engine(db_url)
+        engine = create_engine(normalized_url, pool_pre_ping=True)
 
     Base.metadata.create_all(engine)
     factory: sessionmaker[Session] = sessionmaker(

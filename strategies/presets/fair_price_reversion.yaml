@@ -1,0 +1,33 @@
+strategy_id: "fair_price_reversion"
+name: "Fair Price Anchor Reversion & Displacement BOS"
+version: "1.0.0"
+description: "Session-open fair price anchor mean-reversion and opening-drive BOS continuation using displacement candles and 25/38 vs. 50/76 volatility brackets."
+instruments:
+  - "MNQ"
+  - "NQ"
+  - "MES"
+  - "ES"
+timeframes:
+  - "1m"
+  - "5m"
+quantitative_filters:
+  min_rvol: 1.0
+  vwap_relation: "any"
+  orb_window_minutes: 15
+  min_atr: null
+  allowed_sessions:
+    - "premarket"
+    - "rth_open"
+llm_criteria:
+  setup_rubric: "Anchor on session opening price (09:30 / 18:00 / 20:00 ET) or pre-news body. On unfair extensions >= 15 pts (MNQ/NQ), require displacement candle or 3-bar pivot BOS (double-BOS past 11:00 ET). Scale brackets from 25/38 pts to 50/76 pts when opening candle range >= 25 pts."
+  invalidation_signals:
+    - "Unscheduled shock news permanently repricing fair price anchor"
+    - "Two consecutive reversion stop-outs signaling a non-reverting trend day"
+    - "Opposing rejection wick >= 55% of trigger candle range"
+  min_confidence_score: 0.65
+  require_chart_vision: false
+tags:
+  - "fair_price"
+  - "mean_reversion"
+  - "displacement_bos"
+  - "volatility_brackets"

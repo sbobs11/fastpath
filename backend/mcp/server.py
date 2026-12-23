@@ -23,6 +23,8 @@ from backend.api.sanitizer import sanitize_and_export_yaml
 from backend.core.risk_engine import RiskEngine
 from backend.core.schemas import (
     AccountRiskProfile,
+    AccountState,
+    AnalyticsSummary,
     BatchEvaluationRequest,
     BatchEvaluationResponse,
     ExtensionManifest,
@@ -30,10 +32,16 @@ from backend.core.schemas import (
     LLMSetupAssessment,
     MarketContextPayload,
     PortableStrategyBundle,
+    ProvenanceRecord,
     RecommendationStatus,
+    RuleProfile,
+    SetupEvaluationEnvelope,
     StrategyDefinition,
+    TailoredOrderPlan,
     TradeDirection,
+    TradeOutcome,
     TradeRecommendationCard,
+    TradeSetup,
     VisualizationOverlayPayload,
 )
 from backend.db.models import RecommendationCardRow
@@ -175,6 +183,14 @@ def get_schemas_catalog() -> dict[str, dict[str, Any]]:
         "BatchEvaluationRequest": BatchEvaluationRequest.model_json_schema(),
         "BatchEvaluationResponse": BatchEvaluationResponse.model_json_schema(),
         "PortableStrategyBundle": PortableStrategyBundle.model_json_schema(),
+        "TradeSetup": TradeSetup.model_json_schema(),
+        "RuleProfile": RuleProfile.model_json_schema(),
+        "AccountState": AccountState.model_json_schema(),
+        "TailoredOrderPlan": TailoredOrderPlan.model_json_schema(),
+        "SetupEvaluationEnvelope": SetupEvaluationEnvelope.model_json_schema(),
+        "ProvenanceRecord": ProvenanceRecord.model_json_schema(),
+        "TradeOutcome": TradeOutcome.model_json_schema(),
+        "AnalyticsSummary": AnalyticsSummary.model_json_schema(),
     }
 
 

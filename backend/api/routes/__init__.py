@@ -8,11 +8,20 @@ from fastapi import Request
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from backend.adapters.ibkr_paper import IBKRPaperAdapter
 from backend.adapters.mock_broker import MockBrokerAdapter
 from backend.adapters.tradingview_webhook import TradingViewWebhookAdapter
 from backend.ai.gateway import LiteLLMGateway
+from backend.core.account_evaluator import AccountEvaluator
 from backend.core.risk_engine import RiskEngine
-from backend.core.schemas import AccountRiskProfile, StrategyDefinition
+from backend.core.schemas import (
+    AccountRiskProfile,
+    PortfolioRoutingPolicy,
+    RuleProfile,
+    StrategyDefinition,
+)
+from backend.core.setup_engine import SetupEngine
+from backend.extensions.notifications import NotificationDispatcher
 from backend.extensions.registry import ExtensionRegistry
 from backend.mcp.manager import MCPClientManager
 from backend.mcp.server import FastPathMCPServer
@@ -26,6 +35,7 @@ class AppContainer:
     session_factory: sessionmaker[Session]
     gateway: LiteLLMGateway
     broker: MockBrokerAdapter
+    ibkr_paper: IBKRPaperAdapter
     charting: TradingViewWebhookAdapter
     risk_engine: RiskEngine
     mcp_manager: MCPClientManager
@@ -33,6 +43,12 @@ class AppContainer:
     mcp_server: FastPathMCPServer
     strategies: dict[str, StrategyDefinition]
     risk_profiles: dict[str, AccountRiskProfile]
+    setup_engine: SetupEngine
+    account_evaluator: AccountEvaluator
+    rule_profiles: dict[str, RuleProfile]
+    active_account_id: str
+    notification_dispatcher: NotificationDispatcher
+    routing_policy: PortfolioRoutingPolicy
 
 
 def get_container(request: Request) -> AppContainer:

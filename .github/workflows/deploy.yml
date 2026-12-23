@@ -1,0 +1,174 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      has_supabase: ${{ steps.check-secrets.outputs.has_supabase }}
+      has_fly: ${{ steps.check-secrets.outputs.has_fly }}
+      has_cloudflare: ${{ steps.check-secrets.outputs.has_cloudflare }}
+    steps:
+      - name: Check deploy secrets
+        id: check-secrets
+        shell: bash
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          echo "has_supabase=$([[ -n "${SUPABASE_DB_URL}" ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "has_fly=$([[ -n "${FLY_API_TOKEN}" ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "has_cloudflare=$([[ -n "${CLOUDFLARE_API_TOKEN}" && -n "${CLOUDFLARE_ACCOUNT_ID}" ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install backend dependencies
+        run: |
+          python -m venv backend/.venv
+          backend/.venv/bin/python -m pip install --upgrade pip
+          backend/.venv/bin/python -c "import subprocess, tomllib; data = tomllib.load(open('backend/pyproject.toml', 'rb')); deps = data['project']['dependencies'] + data['project']['optional-dependencies']['dev'] + data['project']['optional-dependencies']['postgres']; subprocess.check_call(['backend/.venv/bin/pip', 'install', *deps])"
+
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci
+
+      - name: Run full verification gate
+        run: make verify
+
+      - name: Build production frontend bundle
+        run: npm --prefix frontend run build
+
+  migrate-supabase:
+    name: Apply Supabase Schema
+    needs: verify
+    runs-on: ubuntu-latest
+    if: ${{ needs.verify.outputs.has_supabase == 'true' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install SQLAlchemy and psycopg
+        run: python -m pip install --upgrade pip "sqlalchemy>=2.0.35" "psycopg[binary]>=3.2.0"
+
+      - name: Apply idempotent schema to Supabase
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          PYTHONPATH: .
+        run: python scripts/apply_supabase_schema.py
+
+  deploy-backend:
+    name: Deploy Backend (Fly.io)
+    needs: [verify, migrate-supabase]
+    runs-on: ubuntu-latest
+    if: ${{ always() && needs.verify.result == 'success' && (needs.migrate-supabase.result == 'success' || needs.migrate-supabase.result == 'skipped') && needs.verify.outputs.has_fly == 'true' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up flyctl
+        uses: superfly/flyctl-actions/setup-flyctl@master
+
+      - name: Ensure Fly.io app and sync secrets
+        shell: bash
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          FLY_APP_NAME: ${{ vars.FLY_APP_NAME }}
+          CLOUDFLARE_PAGES_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT }}
+          FASTPATH_CORS_ORIGINS: ${{ vars.FASTPATH_CORS_ORIGINS }}
+        run: |
+          APP_NAME="${FLY_APP_NAME:-fastpath-api}"
+          CF_PROJECT="${CLOUDFLARE_PAGES_PROJECT:-fastpath}"
+          CORS_ORIGINS="${FASTPATH_CORS_ORIGINS:-https://${CF_PROJECT}.pages.dev}"
+
+          if ! flyctl status --app "${APP_NAME}" >/dev/null 2>&1; then
+            flyctl apps create "${APP_NAME}"
+          fi
+
+          SECRET_ARGS=("FASTPATH_CORS_ORIGINS=${CORS_ORIGINS}")
+          if [[ -n "${SUPABASE_DB_URL}" ]]; then
+            SECRET_ARGS+=("FASTPATH_DB_URL=${SUPABASE_DB_URL}")
+          fi
+          if [[ -n "${OPENROUTER_API_KEY}" ]]; then
+            SECRET_ARGS+=("OPENROUTER_API_KEY=${OPENROUTER_API_KEY}")
+          fi
+
+          flyctl secrets set --stage --app "${APP_NAME}" "${SECRET_ARGS[@]}"
+
+      - name: Deploy FastAPI container to Fly.io
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          FLY_APP_NAME: ${{ vars.FLY_APP_NAME }}
+        run: flyctl deploy --remote-only --app "${FLY_APP_NAME:-fastpath-api}"
+
+      - name: Smoke check /api/health
+        env:
+          FLY_APP_NAME: ${{ vars.FLY_APP_NAME }}
+        run: |
+          curl --fail --silent --show-error --retry 5 --retry-delay 3 --retry-all-errors \
+            "https://${FLY_APP_NAME:-fastpath-api}.fly.dev/api/health"
+
+  deploy-frontend:
+    name: Deploy Frontend (Cloudflare Pages)
+    needs: [verify, migrate-supabase]
+    runs-on: ubuntu-latest
+    if: ${{ always() && needs.verify.result == 'success' && (needs.migrate-supabase.result == 'success' || needs.migrate-supabase.result == 'skipped') && needs.verify.outputs.has_cloudflare == 'true' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci
+
+      - name: Ensure Cloudflare Pages project exists
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_PAGES_PROJECT: ${{ vars.CLOUDFLARE_PAGES_PROJECT }}
+        run: |
+          CF_PROJECT="${CLOUDFLARE_PAGES_PROJECT:-fastpath}"
+          npx --yes wrangler pages project create "${CF_PROJECT}" --production-branch=main || true
+
+      - name: Build Vite SPA
+        env:
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || format('https://{0}.fly.dev', vars.FLY_APP_NAME || 'fastpath-api') }}
+        run: npm --prefix frontend run build
+
+      - name: Publish to Cloudflare Pages
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy frontend/dist --project-name=${{ vars.CLOUDFLARE_PAGES_PROJECT || 'fastpath' }}

@@ -1,0 +1,23 @@
+profile_id: "prop_bulenox_50k"
+firm_name: "Bulenox"
+display_name: "Bulenox 50K"
+profile_type: "prop_firm_guardrails"
+platform_target: "ninjatrader"
+account_currency: "USD"
+starting_equity_usd: 50000.0
+trailing_drawdown_mode: "intraday_unrealized"
+max_trailing_drawdown_usd: 2500.0
+drawdown_lock_equity_usd: 50100.0
+max_daily_loss_usd: 1000.0
+daily_loss_mode: "hard_breach"
+profit_target_usd: 3000.0
+consistency_cap_pct: 40.0
+default_risk_per_trade_usd: 150.0
+min_reward_to_risk: 1.2
+min_contracts: 1
+max_micro_contracts: 10
+max_mini_contracts: 2
+max_concurrent_positions: 1
+mandatory_flatten_time_et: "16:45"
+news_blackout_minutes: 5
+execution_constraint: "hitl_manual_only"

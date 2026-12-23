@@ -1,0 +1,106 @@
+{
+  "fixture_id": "mnq_5m_vwap_reclaim",
+  "symbol": "MNQ",
+  "timeframe": "5m",
+  "description": "12 closed 5m RTH MNQ bars dipping below VWAP before decisive high-RVOL reclaim on bar 8.",
+  "expected_orb_high": 21452.0,
+  "expected_orb_low": 21440.0,
+  "bars": [
+    {
+      "timestamp_utc": "2026-12-18T14:30:00Z",
+      "open": 21444.0,
+      "high": 21450.0,
+      "low": 21440.0,
+      "close": 21447.0,
+      "volume": 3400.0
+    },
+    {
+      "timestamp_utc": "2026-12-18T14:35:00Z",
+      "open": 21447.0,
+      "high": 21452.0,
+      "low": 21442.0,
+      "close": 21445.0,
+      "volume": 3200.0
+    },
+    {
+      "timestamp_utc": "2026-12-18T14:40:00Z",
+      "open": 21445.0,
+      "high": 21449.0,
+      "low": 21441.0,
+      "close": 21446.0,
+      "volume": 3100.0
+    },
+    {
+      "timestamp_utc": "2026-12-18T14:45:00Z",
+      "open": 21446.0,
+      "high": 21450.0,
+      "low": 21442.0,
+      "close": 21444.0,
+      "volume": 3000.0
+    },
+    {
+      "timestamp_utc": "2026-12-18T14:50:00Z",
+      "open": 21444.0,
+      "high": 21447.0,
+      "low": 21439.0,
+      "close": 21441.0,
+      "volume": 2900.0
+    },
+    {
+      "timestamp_utc": "2026-12-18T14:55:00Z",
+      "open": 21441.0,
+      "high": 21443.0,
+      "low": 21436.0,
+      "close": 21438.0,
+      "volume": 3100.0
+    },
+    {
+      "timestamp_utc": "2026-12-18T15:00:00Z",
+      "open": 21438.0,
+      "high": 21441.0,
+      "low": 21435.0,
+      "close": 21439.0,
+      "volume": 2800.0
+    },
+    {
+      "timestamp_utc": "2026-12-18T15:05:00Z",
+      "open": 21439.0,
+      "high": 21451.0,
+      "low": 21438.0,
+      "close": 21450.0,
+      "volume": 6200.0
+    },
+    {
+      "timestamp_utc": "2026-12-18T15:10:00Z",
+      "open": 21450.0,
+      "high": 21455.0,
+      "low": 21448.0,
+      "close": 21454.0,
+      "volume": 5400.0
+    },
+    {
+      "timestamp_utc": "2026-12-18T15:15:00Z",
+      "open": 21454.0,
+      "high": 21459.0,
+      "low": 21451.0,
+      "close": 21458.0,
+      "volume": 5000.0
+    },
+    {
+      "timestamp_utc": "2026-12-18T15:20:00Z",
+      "open": 21458.0,
+      "high": 21463.0,
+      "low": 21455.0,
+      "close": 21461.0,
+      "volume": 4800.0
+    },
+    {
+      "timestamp_utc": "2026-12-18T15:25:00Z",
+      "open": 21461.0,
+      "high": 21466.0,
+      "low": 21458.0,
+      "close": 21464.0,
+      "volume": 4600.0
+    }
+  ]
+}

@@ -39,6 +39,7 @@ export const TrailingDrawdownModeSchema = z.enum([
   "none",
   "intraday_unrealized",
   "eod_realized",
+  "static",
 ]);
 export type TrailingDrawdownMode = z.infer<typeof TrailingDrawdownModeSchema>;
 
@@ -473,3 +474,618 @@ export type BatchEvaluationResponse = z.infer<
   typeof BatchEvaluationResponseSchema
 >;
 
+// ---------------------------------------------------------------------------
+// Slice 0: Futures Contracts, Decoupled Multi-Account Envelope & Provenance
+// ---------------------------------------------------------------------------
+
+export const FuturesRootSymbolSchema = z.enum(["MNQ", "NQ", "MES", "ES"]);
+export type FuturesRootSymbol = z.infer<typeof FuturesRootSymbolSchema>;
+
+export const RollScheduleKindSchema = z.enum([
+  "cme_quarterly_equity_index",
+  "nymex_monthly",
+]);
+export type RollScheduleKind = z.infer<typeof RollScheduleKindSchema>;
+
+export const CurrencyCodeSchema = z.enum(["USD", "CAD"]);
+export type CurrencyCode = z.infer<typeof CurrencyCodeSchema>;
+
+export const DisplayCurrencyModeSchema = z.enum(["USD_ONLY", "USD_WITH_CAD"]);
+export type DisplayCurrencyMode = z.infer<typeof DisplayCurrencyModeSchema>;
+
+export const ClassicPatternIdSchema = z.enum([
+  "orb_15m",
+  "vwap_reclaim",
+  "bull_flag",
+  "opening_drive_bos",
+  "fair_price_reversion",
+]);
+export type ClassicPatternId = z.infer<typeof ClassicPatternIdSchema>;
+
+export const VolatilityBracketTierSchema = z.enum([
+  "standard_25_38",
+  "expanded_50_76",
+]);
+export type VolatilityBracketTier = z.infer<typeof VolatilityBracketTierSchema>;
+
+export const ActiveBracketStatusSchema = z.enum([
+  "OPEN",
+  "STOP_HIT",
+  "TARGET_HIT",
+]);
+export type ActiveBracketStatus = z.infer<typeof ActiveBracketStatusSchema>;
+
+export const PositionDirectionSchema = z.enum(["long", "short"]);
+export type PositionDirection = z.infer<typeof PositionDirectionSchema>;
+
+export const ContractSizeTierSchema = z.enum(["MICRO", "MINI"]);
+export type ContractSizeTier = z.infer<typeof ContractSizeTierSchema>;
+
+export const Stage2VisionVerdictSchema = z.enum([
+  "CONFIRMED",
+  "WEAK_STRUCTURE_CAUTION",
+  "VETO_VISUAL_TRAP",
+]);
+export type Stage2VisionVerdict = z.infer<typeof Stage2VisionVerdictSchema>;
+
+export const SetupTimeframeSchema = z.enum(["1m", "5m", "15m"]);
+export type SetupTimeframe = z.infer<typeof SetupTimeframeSchema>;
+
+export const SetupGradeSchema = z.enum(["A+", "A", "B+", "B", "PASS"]);
+export type SetupGrade = z.infer<typeof SetupGradeSchema>;
+
+export const MarketRegimeTagSchema = z.enum([
+  "trend_expansion",
+  "range_chop",
+  "high_volatility",
+  "htf_resistance_near",
+]);
+export type MarketRegimeTag = z.infer<typeof MarketRegimeTagSchema>;
+
+export const PlatformTargetSchema = z.enum([
+  "ibkr_paper",
+  "topstepx",
+  "tradovate",
+  "ninjatrader",
+  "ftmo",
+  "generic",
+]);
+export type PlatformTarget = z.infer<typeof PlatformTargetSchema>;
+
+export const DailyLossModeSchema = z.enum([
+  "hard_breach",
+  "soft_daily_pause",
+  "personal_guardrail",
+]);
+export type DailyLossMode = z.infer<typeof DailyLossModeSchema>;
+
+export const ExecutionConstraintSchema = z.enum([
+  "hitl_manual_only",
+  "ibkr_paper_untransmitted",
+]);
+export type ExecutionConstraint = z.infer<typeof ExecutionConstraintSchema>;
+
+export const AccountStageSchema = z.enum([
+  "PAPER_LEARNING",
+  "EVAL_FRESH",
+  "EVAL_NEAR_TARGET",
+  "FUNDED_NEAR_FLOOR",
+  "FUNDED_BUILDING_BUFFER",
+  "FUNDED_PAYOUT_READY",
+]);
+export type AccountStage = z.infer<typeof AccountStageSchema>;
+
+export const AccountRoutingDecisionSchema = z.enum([
+  "EXECUTE_MANUAL",
+  "DOWNSIZED_FOR_STATE",
+  "SKIP_CONSISTENCY_GUARD",
+  "SKIP_BUFFER_PRESERVATION",
+  "SKIP_SETUP_GRADE_FOR_STAGE",
+  "QUEUED_ROTATION_GUARD",
+  "BLOCKED_CIRCUIT_BREAKER",
+]);
+export type AccountRoutingDecision = z.infer<
+  typeof AccountRoutingDecisionSchema
+>;
+
+export const PortfolioRoutingModeSchema = z.enum([
+  "single_active",
+  "multi_account_tailored",
+]);
+export type PortfolioRoutingMode = z.infer<typeof PortfolioRoutingModeSchema>;
+
+export const DecisionPrimitiveKindSchema = z.enum(["noul", "choice", "score"]);
+export type DecisionPrimitiveKind = z.infer<typeof DecisionPrimitiveKindSchema>;
+
+export const CatalystImpactSchema = z.enum(["high", "medium"]);
+export type CatalystImpact = z.infer<typeof CatalystImpactSchema>;
+
+export const TradeOutcomeStatusSchema = z.enum([
+  "TAKEN_WIN",
+  "TAKEN_LOSS",
+  "TAKEN_BREAKEVEN",
+  "SKIPPED",
+  "MISSED",
+  "BLOCKED",
+]);
+export type TradeOutcomeStatus = z.infer<typeof TradeOutcomeStatusSchema>;
+
+export const AlertChannelKindSchema = z.enum([
+  "browser_push",
+  "slack_webhook",
+  "discord_webhook",
+]);
+export type AlertChannelKind = z.infer<typeof AlertChannelKindSchema>;
+
+export const DecisionDriverNameSchema = z.enum([
+  "offline_deterministic",
+  "jev_openrouter",
+  "neohorse_local",
+  "flash_fallback",
+]);
+export type DecisionDriverName = z.infer<typeof DecisionDriverNameSchema>;
+
+export const FuturesContractSpecSchema = z
+  .object({
+    symbol: FuturesRootSymbolSchema,
+    display_name: z.string().min(1),
+    front_month_code: z.string().nullable().optional(),
+    micro_pair_symbol: FuturesRootSymbolSchema.nullable().optional(),
+    tick_size: z.number().positive(),
+    tick_value_usd: z.number().positive(),
+    point_value_usd: z.number().positive(),
+    quote_currency: CurrencyCodeSchema.default("USD"),
+    roll_schedule: RollScheduleKindSchema.default("cme_quarterly_equity_index"),
+  })
+  .strict();
+export type FuturesContractSpec = z.infer<typeof FuturesContractSpecSchema>;
+
+export const OHLCVBarSchema = z
+  .object({
+    timestamp_utc: z.string().min(1),
+    open: z.number().positive(),
+    high: z.number().positive(),
+    low: z.number().positive(),
+    close: z.number().positive(),
+    volume: z.number().min(0),
+  })
+  .strict()
+  .superRefine((data, ctx) => {
+    if (data.high < Math.max(data.open, data.close, data.low)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "high must be >= max(open, close, low)",
+        path: ["high"],
+      });
+    }
+    if (data.low > Math.min(data.open, data.close, data.high)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "low must be <= min(open, close, high)",
+        path: ["low"],
+      });
+    }
+  });
+export type OHLCVBar = z.infer<typeof OHLCVBarSchema>;
+
+export const MultiTimeframeContextSchema = z
+  .object({
+    orb_15m_high: z.number().positive().nullable().optional(),
+    orb_15m_low: z.number().positive().nullable().optional(),
+    trend_15m: SignalDirectionSchema.default("neutral"),
+    trend_1h: SignalDirectionSchema.default("neutral"),
+    nearest_1h_resistance: z.number().positive().nullable().optional(),
+    nearest_1h_support: z.number().positive().nullable().optional(),
+    prior_day_high: z.number().positive().nullable().optional(),
+    prior_day_low: z.number().positive().nullable().optional(),
+    fair_price_anchor: z.number().positive().nullable().optional(),
+    opening_candle_range_pts: z.number().min(0).nullable().optional(),
+    volatility_bracket_tier: VolatilityBracketTierSchema.nullable().optional(),
+    fair_price_relocated: z.boolean().default(false),
+    consolidation_box_high: z.number().positive().nullable().optional(),
+    consolidation_box_low: z.number().positive().nullable().optional(),
+    bos_pivot_price: z.number().positive().nullable().optional(),
+    swing_prominence_pts: z.number().min(0).nullable().optional(),
+    extension_efficiency: z.number().min(0).max(1).nullable().optional(),
+  })
+  .strict();
+export type MultiTimeframeContext = z.infer<typeof MultiTimeframeContextSchema>;
+
+export const ActivePositionStateSchema = z
+  .object({
+    plan_id: z.string().min(1),
+    setup_id: z.string().min(1),
+    proof_id: z.string().min(1),
+    pattern_id: ClassicPatternIdSchema,
+    setup_grade: SetupGradeSchema,
+    predicted_probability: z.number().min(0).max(1).default(0.7),
+    symbol: FuturesRootSymbolSchema,
+    execution_symbol: FuturesRootSymbolSchema,
+    direction: PositionDirectionSchema,
+    contracts: z.number().int().min(1),
+    entry_price: z.number().positive(),
+    stop_loss_price: z.number().positive(),
+    take_profit_price: z.number().positive(),
+    applied_r_multiple: z.number().positive(),
+    dollar_risk_usd: z.number().min(0),
+    projected_reward_usd: z.number().min(0),
+    opened_at_utc: z.string().min(1),
+    peak_favorable_price: z.number().positive(),
+    peak_unrealized_pnl_usd: z.number().min(0).default(0),
+    current_unrealized_pnl_usd: z.number().default(0),
+    bracket_hit_status: ActiveBracketStatusSchema.default("OPEN"),
+  })
+  .strict();
+export type ActivePositionState = z.infer<typeof ActivePositionStateSchema>;
+
+export const ScheduledCatalystWindowSchema = z
+  .object({
+    event_id: z.string().min(1),
+    label: z.string().min(1),
+    release_at_utc: z.string().min(1),
+    impact: CatalystImpactSchema.default("high"),
+  })
+  .strict();
+export type ScheduledCatalystWindow = z.infer<
+  typeof ScheduledCatalystWindowSchema
+>;
+
+export const TradeSetupSchema = z
+  .object({
+    setup_id: z.string().min(1),
+    proof_id: z.string().min(1),
+    evaluated_at_utc: z.string().min(1),
+    symbol: FuturesRootSymbolSchema,
+    front_month_code: z.string().nullable().optional(),
+    timeframe: SetupTimeframeSchema,
+    pattern_id: ClassicPatternIdSchema,
+    direction: TradeDirectionSchema,
+    entry_zone_low: z.number().positive(),
+    entry_zone_high: z.number().positive(),
+    reference_entry_price: z.number().positive(),
+    structural_stop_price: z.number().positive(),
+    stop_distance_points: z.number().positive(),
+    stop_ticks: z.number().int().min(1),
+    reference_r_multiples: z.array(z.number()).min(1).default([1.5, 2.0, 3.0]),
+    setup_grade: SetupGradeSchema,
+    calibrated_probability: z.number().min(0).max(1),
+    regime_tag: MarketRegimeTagSchema,
+    htf_context: MultiTimeframeContextSchema.nullable().optional(),
+    thesis_summary: z.string().min(1),
+    bear_risks: z.array(z.string()).default([]),
+    validity_window_seconds: z.number().int().min(15).max(3600).default(180),
+    valid_until_utc: z.string().nullable().optional(),
+  })
+  .strict()
+  .superRefine((data, ctx) => {
+    if (data.entry_zone_low > data.entry_zone_high) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "entry_zone_low must be <= entry_zone_high",
+        path: ["entry_zone_low"],
+      });
+    }
+  });
+export type TradeSetup = z.infer<typeof TradeSetupSchema>;
+
+export const ScalingTierSchema = z
+  .object({
+    min_profit_buffer_usd: z.number().min(0),
+    max_micro_contracts: z.number().int().min(1),
+    max_mini_contracts: z.number().int().min(0),
+  })
+  .strict();
+export type ScalingTier = z.infer<typeof ScalingTierSchema>;
+
+export const RuleProfileSchema = z
+  .object({
+    profile_id: z.string().min(1),
+    firm_name: z.string().min(1),
+    display_name: z.string().min(1),
+    profile_type: RiskProfileTypeSchema,
+    platform_target: PlatformTargetSchema.default("topstepx"),
+    account_currency: CurrencyCodeSchema.default("USD"),
+    starting_equity_usd: z.number().positive(),
+    trailing_drawdown_mode: TrailingDrawdownModeSchema.default("eod_realized"),
+    max_trailing_drawdown_usd: z.number().positive().nullable().optional(),
+    drawdown_lock_equity_usd: z.number().positive().nullable().optional(),
+    max_daily_loss_usd: z.number().positive(),
+    daily_loss_mode: DailyLossModeSchema.default("soft_daily_pause"),
+    profit_target_usd: z.number().positive().nullable().optional(),
+    consistency_cap_pct: z.number().positive().max(100).nullable().optional(),
+    default_risk_per_trade_usd: z.number().positive().default(150.0),
+    eval_target_r_multiple: z.number().min(0.5).default(2.0),
+    min_reward_to_risk: z.number().min(0.5).default(1.2),
+    min_contracts: z.number().int().min(1).default(1),
+    max_micro_contracts: z.number().int().min(1).default(10),
+    max_mini_contracts: z.number().int().min(0).default(2),
+    max_concurrent_positions: z.number().int().min(1).default(1),
+    scaling_tiers: z.array(ScalingTierSchema).default([]),
+    mandatory_flatten_time_et: z.string().nullable().optional().default("16:45"),
+    session_cutoff_time_et: z.string().nullable().optional(),
+    max_trades_per_day: z.number().int().min(1).nullable().optional(),
+    max_consecutive_losses_per_day: z.number().int().min(1).nullable().optional(),
+    near_target_threshold_usd: z.number().positive().default(500.0),
+    funded_near_floor_buffer_usd: z.number().positive().default(1000.0),
+    funded_payout_buffer_usd: z.number().positive().nullable().optional(),
+    min_winning_days_for_payout: z.number().int().min(0).default(0),
+    min_winning_day_profit_usd: z.number().positive().default(150.0),
+    news_blackout_minutes: z.number().int().min(0).default(0),
+    execution_constraint: ExecutionConstraintSchema.default("hitl_manual_only"),
+  })
+  .strict()
+  .superRefine((data, ctx) => {
+    if (data.profile_type === "prop_firm_guardrails") {
+      if (
+        data.max_trailing_drawdown_usd === null ||
+        data.max_trailing_drawdown_usd === undefined
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message:
+            "max_trailing_drawdown_usd is required for prop_firm_guardrails profiles",
+          path: ["max_trailing_drawdown_usd"],
+        });
+      }
+      if (data.trailing_drawdown_mode === "none") {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message:
+            "trailing_drawdown_mode cannot be 'none' for prop_firm_guardrails profiles",
+          path: ["trailing_drawdown_mode"],
+        });
+      }
+    }
+  });
+export type RuleProfile = z.infer<typeof RuleProfileSchema>;
+
+export const AccountStateSchema = z
+  .object({
+    account_id: z.string().min(1),
+    label: z.string().min(1),
+    rule_profile_id: z.string().min(1),
+    account_stage: AccountStageSchema.default("EVAL_FRESH"),
+    enabled_for_scanning: z.boolean().default(true),
+    priority_rank: z.number().int().min(1).default(1),
+    current_balance_usd: z.number().positive(),
+    high_water_mark_usd: z.number().positive(),
+    realized_daily_pnl_usd: z.number().default(0),
+    unrealized_open_pnl_usd: z.number().default(0),
+    distance_to_drawdown_floor_usd: z.number(),
+    remaining_daily_loss_usd: z.number(),
+    remaining_to_target_usd: z.number().nullable().optional(),
+    risk_per_trade_override_usd: z.number().positive().nullable().optional(),
+    display_currency: DisplayCurrencyModeSchema.default("USD_WITH_CAD"),
+    fx_rate_to_account: z.number().positive().default(1.0),
+    fx_usd_to_cad_display: z.number().positive().default(1.38),
+    open_positions_count: z.number().int().min(0).default(0),
+    trades_taken_today: z.number().int().min(0).default(0),
+    auto_lifecycle_stage: z.boolean().default(true),
+    consecutive_losses_today: z.number().int().min(0).default(0),
+    qualifying_winning_days: z.number().int().min(0).default(0),
+    active_position: ActivePositionStateSchema.nullable().optional(),
+    last_routed_setup_at_utc: z.string().nullable().optional(),
+  })
+  .strict();
+export type AccountState = z.infer<typeof AccountStateSchema>;
+
+export const PortfolioRoutingPolicySchema = z
+  .object({
+    mode: PortfolioRoutingModeSchema.default("single_active"),
+    max_correlated_accounts_per_setup: z.number().int().min(1).default(1),
+    max_portfolio_dollar_risk_usd: z.number().positive().nullable().optional(),
+    enable_rotation_queue: z.boolean().default(false),
+    prefer_funded_on_a_plus: z.boolean().default(true),
+  })
+  .strict();
+export type PortfolioRoutingPolicy = z.infer<
+  typeof PortfolioRoutingPolicySchema
+>;
+
+export const TailoredOrderPlanSchema = z
+  .object({
+    plan_id: z.string().min(1),
+    setup_id: z.string().min(1),
+    account_id: z.string().min(1),
+    account_label: z.string().min(1),
+    account_stage: AccountStageSchema,
+    routing_decision: AccountRoutingDecisionSchema,
+    suitability_score: z.number().min(0).max(1),
+    hitl_locked: z.literal(true).default(true),
+    execution_symbol: FuturesRootSymbolSchema,
+    downshifted_from_symbol: FuturesRootSymbolSchema.nullable().optional(),
+    recommended_contracts: z.number().int().min(0),
+    entry_price: z.number().positive(),
+    stop_loss_price: z.number().positive(),
+    take_profit_price: z.number().positive(),
+    stop_ticks: z.number().int().min(1),
+    target_ticks: z.number().int().min(1),
+    applied_r_multiple: z.number().positive(),
+    dollar_risk_usd: z.number().min(0),
+    projected_reward_usd: z.number().min(0),
+    pct_of_dd_floor_risked: z.number().min(0),
+    post_stop_daily_buffer_usd: z.number(),
+    post_stop_dd_buffer_usd: z.number(),
+    tailoring_rationale: z.string().min(1),
+    platform_target: PlatformTargetSchema.default("generic"),
+    contract_tier: ContractSizeTierSchema.default("MICRO"),
+    worst_acceptable_entry_price: z.number().positive().nullable().optional(),
+    atm_template_hint: z.string().nullable().optional(),
+    order_ticket_draft: OrderTicketDraftSchema.nullable().optional(),
+  })
+  .strict()
+  .superRefine((data, ctx) => {
+    const actionable =
+      data.routing_decision === "EXECUTE_MANUAL" ||
+      data.routing_decision === "DOWNSIZED_FOR_STATE";
+    if (actionable) {
+      if (data.recommended_contracts < 1) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message:
+            "recommended_contracts must be >= 1 for actionable routing decisions",
+          path: ["recommended_contracts"],
+        });
+      }
+    } else {
+      if (data.recommended_contracts !== 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message:
+            "recommended_contracts must be 0 for non-actionable routing decisions",
+          path: ["recommended_contracts"],
+        });
+      }
+      if (data.dollar_risk_usd !== 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message:
+            "dollar_risk_usd must be 0 for non-actionable routing decisions",
+          path: ["dollar_risk_usd"],
+        });
+      }
+      if (data.order_ticket_draft !== null && data.order_ticket_draft !== undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message:
+            "order_ticket_draft must be null for non-actionable routing decisions",
+          path: ["order_ticket_draft"],
+        });
+      }
+    }
+  });
+export type TailoredOrderPlan = z.infer<typeof TailoredOrderPlanSchema>;
+
+export const SetupEvaluationEnvelopeSchema = z
+  .object({
+    envelope_id: z.string().min(1),
+    evaluated_at_utc: z.string().min(1),
+    setup: TradeSetupSchema,
+    routing_policy: PortfolioRoutingPolicySchema,
+    account_plans: z.array(TailoredOrderPlanSchema).min(1),
+    portfolio_warnings: z.array(z.string()).default([]),
+  })
+  .strict();
+export type SetupEvaluationEnvelope = z.infer<
+  typeof SetupEvaluationEnvelopeSchema
+>;
+
+export const DecisionQuestionSchema = z
+  .object({
+    question_id: z.string().min(1),
+    kind: DecisionPrimitiveKindSchema,
+    prompt: z.string().min(1),
+    options: z.array(z.string()).default([]),
+  })
+  .strict();
+export type DecisionQuestion = z.infer<typeof DecisionQuestionSchema>;
+
+export const DecisionAnswerSchema = z
+  .object({
+    question_id: z.string().min(1),
+    kind: DecisionPrimitiveKindSchema,
+    probability_true: z.number().min(0).max(1).nullable().optional(),
+    selected_option: z.string().nullable().optional(),
+    option_probabilities: z.record(z.string(), z.number()).default({}),
+    continuous_score: z.number().nullable().optional(),
+    confidence: z.number().min(0).max(1),
+  })
+  .strict();
+export type DecisionAnswer = z.infer<typeof DecisionAnswerSchema>;
+
+export const DecisionBatchResultSchema = z
+  .object({
+    provider_used: z.string().min(1),
+    latency_ms: z.number().min(0),
+    input_tokens: z.number().int().min(0).default(0),
+    answers: z.array(DecisionAnswerSchema),
+  })
+  .strict();
+export type DecisionBatchResult = z.infer<typeof DecisionBatchResultSchema>;
+
+export const ProvenanceRecordSchema = z
+  .object({
+    proof_id: z.string().min(1),
+    created_at_utc: z.string().min(1),
+    symbol: FuturesRootSymbolSchema,
+    timeframe: z.string().min(1),
+    pattern_id: ClassicPatternIdSchema,
+    input_bars: z.array(OHLCVBarSchema).min(1),
+    stage0_passed: z.boolean(),
+    stage0_trace: z.string().min(1),
+    stage1_decision: DecisionBatchResultSchema.nullable().optional(),
+    stage2_prompt_sha256: z.string().nullable().optional(),
+    stage2_chart_sha256: z.string().nullable().optional(),
+    stage2_vision_verdict: Stage2VisionVerdictSchema.nullable().optional(),
+    stage2_vision_notes: z.string().nullable().optional(),
+    tokens_spent: z.number().int().min(0).default(0),
+    account_evaluation_traces: z.array(z.string()).default([]),
+  })
+  .strict();
+export type ProvenanceRecord = z.infer<typeof ProvenanceRecordSchema>;
+
+export const TradeOutcomeSchema = z
+  .object({
+    outcome_id: z.string().min(1),
+    recorded_at_utc: z.string().min(1),
+    account_id: z.string().min(1),
+    setup_id: z.string().min(1),
+    plan_id: z.string().min(1),
+    proof_id: z.string().min(1),
+    symbol: FuturesRootSymbolSchema,
+    execution_symbol: FuturesRootSymbolSchema,
+    pattern_id: ClassicPatternIdSchema,
+    setup_grade: SetupGradeSchema,
+    predicted_probability: z.number().min(0).max(1),
+    status: TradeOutcomeStatusSchema,
+    contracts: z.number().int().min(0),
+    planned_entry_price: z.number().positive(),
+    actual_fill_price: z.number().positive().nullable().optional(),
+    actual_exit_price: z.number().positive().nullable().optional(),
+    slippage_ticks: z.number().default(0),
+    fees_usd: z.number().min(0).default(0),
+    realized_pnl_usd: z.number().default(0),
+    realized_r_multiple: z.number().default(0),
+    adherence_tags: z.array(z.string()).default([]),
+    notes: z.string().nullable().optional(),
+    broker_execution_id: z.string().nullable().optional(),
+  })
+  .strict();
+export type TradeOutcome = z.infer<typeof TradeOutcomeSchema>;
+
+export const PatternPerformanceBucketSchema = z
+  .object({
+    key: z.string().min(1),
+    total_logged: z.number().int().min(0),
+    taken_count: z.number().int().min(0),
+    win_count: z.number().int().min(0),
+    loss_count: z.number().int().min(0),
+    win_rate: z.number().min(0).max(1),
+    avg_r_multiple: z.number(),
+    net_pnl_usd: z.number(),
+  })
+  .strict();
+export type PatternPerformanceBucket = z.infer<
+  typeof PatternPerformanceBucketSchema
+>;
+
+export const AnalyticsSummarySchema = z
+  .object({
+    total_evaluations: z.number().int().min(0),
+    stage0_pass_count: z.number().int().min(0),
+    stage1_veto_count: z.number().int().min(0),
+    total_outcomes: z.number().int().min(0),
+    taken_trades: z.number().int().min(0),
+    skipped_or_missed: z.number().int().min(0),
+    win_rate: z.number().min(0).max(1),
+    profit_factor: z.number().nullable().optional(),
+    avg_realized_r: z.number().default(0),
+    net_realized_pnl_usd: z.number().default(0),
+    avg_slippage_ticks: z.number().default(0),
+    brier_score: z.number().nullable().optional(),
+    total_tokens_spent: z.number().int().min(0).default(0),
+    by_pattern: z.array(PatternPerformanceBucketSchema).default([]),
+    by_grade: z.array(PatternPerformanceBucketSchema).default([]),
+  })
+  .strict();
+export type AnalyticsSummary = z.infer<typeof AnalyticsSummarySchema>;
