@@ -508,6 +508,40 @@ export const VolatilityBracketTierSchema = z.enum([
 ]);
 export type VolatilityBracketTier = z.infer<typeof VolatilityBracketTierSchema>;
 
+export const SessionPlaybookPresetSchema = z.enum([
+  "single_custom",
+  "jjsimon_full_session",
+  "classic_momentum",
+  "all_patterns",
+]);
+export type SessionPlaybookPreset = z.infer<typeof SessionPlaybookPresetSchema>;
+
+export const SessionAnchorStatusSchema = z.enum([
+  "ANCHORED_FROM_BARS",
+  "ANCHORED_FROM_OVERRIDE",
+  "SESSION_ANCHOR_MISSING",
+]);
+export type SessionAnchorStatus = z.infer<typeof SessionAnchorStatusSchema>;
+
+export const PlaybookArbitrationOutcomeSchema = z.enum([
+  "SINGLE_DETECTED",
+  "CONFLUENCE_BOOSTED",
+  "CONFLICT_STAND_ASIDE",
+  "PRIORITY_RESOLVED",
+  "NONE_DETECTED",
+]);
+export type PlaybookArbitrationOutcome = z.infer<
+  typeof PlaybookArbitrationOutcomeSchema
+>;
+
+export const ConflictResolutionPolicySchema = z.enum([
+  "stand_aside",
+  "priority_order",
+]);
+export type ConflictResolutionPolicy = z.infer<
+  typeof ConflictResolutionPolicySchema
+>;
+
 export const ActiveBracketStatusSchema = z.enum([
   "OPEN",
   "STOP_HIT",
@@ -668,6 +702,59 @@ export const OHLCVBarSchema = z
   });
 export type OHLCVBar = z.infer<typeof OHLCVBarSchema>;
 
+export const SessionAnchorOverrideSchema = z
+  .object({
+    fair_price_anchor: z.number().positive().nullable().optional(),
+    opening_candle_range_pts: z.number().min(0).nullable().optional(),
+    volatility_bracket_tier: VolatilityBracketTierSchema.nullable().optional(),
+    orb_15m_high: z.number().positive().nullable().optional(),
+    orb_15m_low: z.number().positive().nullable().optional(),
+  })
+  .strict()
+  .superRefine((data, ctx) => {
+    if (
+      data.orb_15m_high != null &&
+      data.orb_15m_low != null &&
+      data.orb_15m_low > data.orb_15m_high
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "orb_15m_low must be <= orb_15m_high",
+        path: ["orb_15m_low"],
+      });
+    }
+  });
+export type SessionAnchorOverride = z.infer<typeof SessionAnchorOverrideSchema>;
+
+export const SessionContextTelemetrySchema = z
+  .object({
+    symbol: FuturesRootSymbolSchema,
+    timeframe: SetupTimeframeSchema,
+    evaluated_at_utc: z.string().min(1),
+    bar_count: z.number().int().min(0),
+    last_close: z.number().positive(),
+    session_vwap: z.number().positive(),
+    rvol: z.number().min(0),
+    atr_14: z.number().min(0),
+    anchor_status: SessionAnchorStatusSchema.default("ANCHORED_FROM_BARS"),
+    initial_open_anchor: z.number().positive().nullable().optional(),
+    fair_price_anchor: z.number().positive().nullable().optional(),
+    fair_price_relocated: z.boolean().default(false),
+    consolidation_box_high: z.number().positive().nullable().optional(),
+    consolidation_box_low: z.number().positive().nullable().optional(),
+    opening_candle_range_pts: z.number().min(0).nullable().optional(),
+    volatility_bracket_tier: VolatilityBracketTierSchema.nullable().optional(),
+    orb_15m_high: z.number().positive().nullable().optional(),
+    orb_15m_low: z.number().positive().nullable().optional(),
+    extension_efficiency: z.number().min(0).max(1).nullable().optional(),
+    trend_15m: SignalDirectionSchema.default("neutral"),
+    trend_1h: SignalDirectionSchema.default("neutral"),
+  })
+  .strict();
+export type SessionContextTelemetry = z.infer<
+  typeof SessionContextTelemetrySchema
+>;
+
 export const MultiTimeframeContextSchema = z
   .object({
     orb_15m_high: z.number().positive().nullable().optional(),
@@ -687,6 +774,8 @@ export const MultiTimeframeContextSchema = z
     bos_pivot_price: z.number().positive().nullable().optional(),
     swing_prominence_pts: z.number().min(0).nullable().optional(),
     extension_efficiency: z.number().min(0).max(1).nullable().optional(),
+    anchor_status: SessionAnchorStatusSchema.default("ANCHORED_FROM_BARS"),
+    initial_open_anchor: z.number().positive().nullable().optional(),
   })
   .strict();
 export type MultiTimeframeContext = z.infer<typeof MultiTimeframeContextSchema>;
@@ -755,6 +844,8 @@ export const TradeSetupSchema = z
     bear_risks: z.array(z.string()).default([]),
     validity_window_seconds: z.number().int().min(15).max(3600).default(180),
     valid_until_utc: z.string().nullable().optional(),
+    confluence_patterns: z.array(ClassicPatternIdSchema).default([]),
+    arbitration_outcome: PlaybookArbitrationOutcomeSchema.default("SINGLE_DETECTED"),
   })
   .strict()
   .superRefine((data, ctx) => {
@@ -1020,6 +1111,9 @@ export const ProvenanceRecordSchema = z
     stage2_vision_notes: z.string().nullable().optional(),
     tokens_spent: z.number().int().min(0).default(0),
     account_evaluation_traces: z.array(z.string()).default([]),
+    evaluated_patterns: z.array(ClassicPatternIdSchema).default([]),
+    confluence_patterns: z.array(ClassicPatternIdSchema).default([]),
+    arbitration_outcome: PlaybookArbitrationOutcomeSchema.default("NONE_DETECTED"),
   })
   .strict();
 export type ProvenanceRecord = z.infer<typeof ProvenanceRecordSchema>;

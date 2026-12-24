@@ -8,6 +8,7 @@ import {
   CapabilitiesManifest,
   CapabilitiesManifestSchema,
   ClassicPatternId,
+  ConflictResolutionPolicy,
   ConnectionStateSchema,
   EODReviewSummary,
   EODReviewSummarySchema,
@@ -21,6 +22,7 @@ import {
   OHLCVBarSchema,
   OrderTicketDraft,
   OrderTicketDraftSchema,
+  PlaybookArbitrationOutcome,
   PortableStrategyBundle,
   PortableStrategyBundleSchema,
   PortfolioRoutingPolicy,
@@ -29,6 +31,10 @@ import {
   ProvenanceRecordSchema,
   RuleProfile,
   RuleProfileSchema,
+  SessionAnchorOverride,
+  SessionAnchorStatus,
+  SessionContextTelemetry,
+  SessionContextTelemetrySchema,
   SetupEvaluationEnvelopeSchema,
   SetupGrade,
   SetupTimeframe,
@@ -1212,6 +1218,7 @@ export const EvaluateCloseResponseSchema = z
     input_bars: z.array(OHLCVBarSchema),
     alert_dispatched: z.boolean().optional().default(false),
     alert_preview: z.string().nullable().optional(),
+    session_context: SessionContextTelemetrySchema.nullable().optional(),
   })
   .strict();
 export type EvaluateCloseResponse = z.infer<typeof EvaluateCloseResponseSchema>;
@@ -1229,11 +1236,18 @@ export interface EvaluateBarCloseRequest {
   symbol: FuturesRootSymbol;
   timeframe: SetupTimeframe;
   pattern_id?: ClassicPatternId;
+  pattern_ids?: ClassicPatternId[];
+  conflict_policy?: ConflictResolutionPolicy;
+  anchor_override?: SessionAnchorOverride | null;
+  require_session_anchor?: boolean;
+  use_session_buffer?: boolean;
+  persist_to_session_buffer?: boolean;
   min_rvol?: number;
   min_grade?: SetupGrade;
   slack_enabled?: boolean;
   unexpected_news_repricing?: boolean;
   fixture_id: WatchmanFixtureId;
+  start_idx?: number;
   slice_len?: number;
   account_state?: AccountState;
   routing_policy?: PortfolioRoutingPolicy;
@@ -1517,20 +1531,91 @@ function roundTick(price: number, tick: number): number {
   return Math.round(Math.round(price / tick) * tick * 10000) / 10000;
 }
 
+function getEtHourMinute(isoUtc: string): { hour: number; minute: number; text: string } {
+  try {
+    const fmt = new Intl.DateTimeFormat("en-US", {
+      timeZone: "America/New_York",
+      hour12: false,
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    const parts = fmt.formatToParts(new Date(isoUtc));
+    const hour = Number(parts.find((p) => p.type === "hour")?.value ?? 0) % 24;
+    const minute = Number(parts.find((p) => p.type === "minute")?.value ?? 0);
+    return {
+      hour,
+      minute,
+      text: `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`,
+    };
+  } catch {
+    return { hour: 9, minute: 30, text: "09:30" };
+  }
+}
+
+function hasOfflineOpenBar(bars: OHLCVBar[]): boolean {
+  return bars.some((b) => {
+    const { hour, minute } = getEtHourMinute(b.timestamp_utc);
+    return (
+      (hour === 9 && minute === 30) ||
+      (hour === 8 && minute === 30) ||
+      (hour === 18 && minute === 0) ||
+      (hour === 20 && minute === 0)
+    );
+  });
+}
+
+function hasAnyAnchorOverride(ov: SessionAnchorOverride | null | undefined): boolean {
+  if (!ov) return false;
+  return (
+    ov.fair_price_anchor != null ||
+    ov.opening_candle_range_pts != null ||
+    ov.volatility_bracket_tier != null ||
+    ov.orb_15m_high != null ||
+    ov.orb_15m_low != null
+  );
+}
+
 function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseResponse {
   const fixture = FIXTURE_MAP[req.fixture_id];
   const defaultSliceLen = req.fixture_id === "mnq_5m_opening_drive_high_vol" ? 3 : 8;
-  const bars = fixture.bars.slice(0, req.slice_len ?? defaultSliceLen);
+  const startIdx = req.start_idx ?? 0;
+  const endIdx = req.slice_len ?? defaultSliceLen;
+  const bars = fixture.bars.slice(startIdx, endIdx);
   const symbol: FuturesRootSymbol =
     req.symbol === "MNQ" && fixture.symbol === "NQ" ? "NQ" : req.symbol;
   const spec = CONTRACT_SPECS[symbol];
   const proofId = `prf-off-${req.fixture_id}-${Date.now().toString(36)}`;
   const last = bars[bars.length - 1];
   const openBar = bars[0];
-  const openRangePts = Math.round((openBar.high - openBar.low) * 10000) / 10000;
-  const fairAnchor = roundTick(openBar.open, spec.tickSize);
-  const orbHigh = Math.max(...bars.slice(0, 3).map((b) => b.high));
-  const orbLow = Math.min(...bars.slice(0, 3).map((b) => b.low));
+  const ov = req.anchor_override ?? null;
+  const anchorStatus: SessionAnchorStatus = hasAnyAnchorOverride(ov)
+    ? "ANCHORED_FROM_OVERRIDE"
+    : hasOfflineOpenBar(bars)
+      ? "ANCHORED_FROM_BARS"
+      : "SESSION_ANCHOR_MISSING";
+  const openRangePts =
+    ov?.opening_candle_range_pts != null
+      ? Math.round(ov.opening_candle_range_pts * 10000) / 10000
+      : Math.round((openBar.high - openBar.low) * 10000) / 10000;
+  const fairAnchor = roundTick(
+    ov?.fair_price_anchor != null ? ov.fair_price_anchor : openBar.open,
+    spec.tickSize
+  );
+  const bracketTier: "standard_25_38" | "expanded_50_76" =
+    ov?.volatility_bracket_tier != null
+      ? ov.volatility_bracket_tier
+      : openRangePts >= (symbol === "MNQ" || symbol === "NQ" ? 25.0 : 6.25)
+        ? "expanded_50_76"
+        : "standard_25_38";
+  const orbWindow = bars.slice(0, Math.min(3, bars.length));
+  const orbHigh =
+    ov?.orb_15m_high != null
+      ? roundTick(ov.orb_15m_high, spec.tickSize)
+      : Math.max(...orbWindow.map((b) => b.high));
+  const orbLow =
+    ov?.orb_15m_low != null
+      ? roundTick(ov.orb_15m_low, spec.tickSize)
+      : Math.min(...orbWindow.map((b) => b.low));
   const orbMid = roundTick((orbHigh + orbLow) / 2, spec.tickSize);
 
   const priorMeanVol =
@@ -1544,11 +1629,35 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
     vwapDen += b.volume;
   }
   const vwap = vwapDen > 0 ? vwapNum / vwapDen : last.close;
+  const atrSimple =
+    bars.reduce((acc, b) => acc + (b.high - b.low), 0) / Math.max(1, bars.length);
   const barRange = Math.max(last.high - last.low, spec.tickSize);
   const upperWickRatio = (last.high - Math.max(last.open, last.close)) / barRange;
   const lowerWickRatio = (Math.min(last.open, last.close) - last.low) / barRange;
 
-  const patternId: ClassicPatternId =
+  const sessionContext: SessionContextTelemetry = SessionContextTelemetrySchema.parse({
+    symbol,
+    timeframe: req.timeframe,
+    evaluated_at_utc: last.timestamp_utc,
+    bar_count: bars.length,
+    last_close: last.close,
+    session_vwap: Number(vwap.toFixed(4)),
+    rvol: Number(rvol.toFixed(3)),
+    atr_14: Number(atrSimple.toFixed(4)),
+    anchor_status: anchorStatus,
+    initial_open_anchor: anchorStatus === "SESSION_ANCHOR_MISSING" ? null : fairAnchor,
+    fair_price_anchor: anchorStatus === "SESSION_ANCHOR_MISSING" ? null : fairAnchor,
+    fair_price_relocated: false,
+    opening_candle_range_pts: anchorStatus === "SESSION_ANCHOR_MISSING" ? null : openRangePts,
+    volatility_bracket_tier: anchorStatus === "SESSION_ANCHOR_MISSING" ? null : bracketTier,
+    orb_15m_high: orbHigh,
+    orb_15m_low: orbLow,
+    extension_efficiency: 0.48,
+    trend_15m: last.close > orbHigh ? "long" : last.close < orbLow ? "short" : "neutral",
+    trend_1h: last.close >= fairAnchor ? "long" : "short",
+  });
+
+  const defaultPatternId: ClassicPatternId =
     req.pattern_id ??
     (req.fixture_id === "mnq_5m_vwap_reclaim"
       ? "vwap_reclaim"
@@ -1559,97 +1668,212 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
           : req.fixture_id === "mnq_5m_fair_price_reversion"
             ? "fair_price_reversion"
             : "orb_15m");
-  const isJjPattern =
-    patternId === "opening_drive_bos" || patternId === "fair_price_reversion";
-  const minRvol =
-    req.min_rvol ??
-    (patternId === "orb_15m"
-      ? 1.3
-      : patternId === "opening_drive_bos"
-        ? 1.1
-        : patternId === "fair_price_reversion"
-          ? 1.0
-          : 1.2);
+  const rawPatternIds =
+    req.pattern_ids && req.pattern_ids.length > 0 ? req.pattern_ids : [defaultPatternId];
+  const evaluatedPatterns: ClassicPatternId[] = [];
+  for (const pid of rawPatternIds) {
+    if (!evaluatedPatterns.includes(pid)) evaluatedPatterns.push(pid);
+  }
+  const hasOrbOverride = ov?.orb_15m_high != null && ov?.orb_15m_low != null;
   const priorPullback = bars.slice(-4, -1);
   const flagHigh = Math.max(...priorPullback.map((b) => b.high));
   const flagLow = Math.min(...priorPullback.map((b) => b.low));
-
-  const isOpeningDrive =
-    patternId === "opening_drive_bos" &&
-    bars.length >= 2 &&
-    (Date.parse(last.timestamp_utc) - Date.parse(openBar.timestamp_utc)) / 1000 <= 900 &&
-    last.close > openBar.high &&
-    rvol >= minRvol &&
-    upperWickRatio < 0.55;
-
   const upExt = Math.max(...bars.slice(0, -1).map((b) => b.high)) - fairAnchor;
-  const isFairPriceRevShort =
-    patternId === "fair_price_reversion" &&
-    bars.length >= 5 &&
-    upExt >= 15.0 &&
-    last.close - fairAnchor >= 10.0 &&
-    last.close < bars[bars.length - 2].low &&
-    lowerWickRatio < 0.55 &&
-    rvol >= minRvol;
+  const firstEtText = getEtHourMinute(openBar.timestamp_utc).text;
 
-  const isCleanLong =
-    patternId === "vwap_reclaim"
-      ? last.close > vwap &&
+  const evalSingleOffline = (
+    pid: ClassicPatternId
+  ): { detected: boolean; direction: "long" | "short"; reason: string; score: number } => {
+    const minRvol =
+      req.min_rvol ??
+      (pid === "orb_15m"
+        ? 1.3
+        : pid === "opening_drive_bos"
+          ? 1.1
+          : pid === "fair_price_reversion"
+            ? 1.0
+            : 1.2);
+    if (
+      req.require_session_anchor &&
+      anchorStatus === "SESSION_ANCHOR_MISSING" &&
+      (pid === "fair_price_reversion" ||
+        pid === "opening_drive_bos" ||
+        (pid === "orb_15m" && !hasOrbOverride))
+    ) {
+      return {
+        detected: false,
+        direction: "long",
+        reason: `SESSION_ANCHOR_MISSING: First bar starts at ${firstEtText} ET without 09:30 ET open — backfill bars or supply SessionAnchorOverride.`,
+        score: 0,
+      };
+    }
+    if (pid === "opening_drive_bos") {
+      const elapsedSec = (Date.parse(last.timestamp_utc) - Date.parse(openBar.timestamp_utc)) / 1000;
+      const ok =
+        bars.length >= 2 &&
+        elapsedSec <= 900 &&
+        last.close > openBar.high &&
+        rvol >= minRvol &&
+        upperWickRatio < 0.55;
+      return {
+        detected: ok,
+        direction: "long",
+        reason: ok
+          ? "Opening drive BOS confirmed."
+          : "Opening drive continuation window expired (> 15m from session open) or unconfirmed.",
+        score: ok ? 4.0 : 0,
+      };
+    }
+    if (pid === "fair_price_reversion") {
+      const ok =
+        bars.length >= 5 &&
+        upExt >= 15.0 &&
+        last.close - fairAnchor >= 10.0 &&
+        last.close < bars[bars.length - 2].low &&
+        lowerWickRatio < 0.55 &&
+        rvol >= minRvol;
+      return {
+        detected: ok,
+        direction: "short",
+        reason: ok
+          ? "Fair price reversion confirmed."
+          : "No confirmed Fair Price reversion trigger.",
+        score: ok ? 4.0 : 0,
+      };
+    }
+    if (pid === "vwap_reclaim") {
+      const ok =
+        last.close > vwap &&
         priorPullback.some((b) => b.low <= vwap + 1.5 && b.close <= vwap + 0.5) &&
         rvol >= minRvol &&
-        upperWickRatio < 0.55
-      : patternId === "bull_flag"
-        ? last.close > flagHigh &&
-          last.close > vwap &&
-          priorPullback.every((b) => b.low >= vwap - 1.0) &&
-          rvol >= minRvol &&
-          upperWickRatio < 0.55
-        : patternId === "opening_drive_bos"
-          ? isOpeningDrive
-          : patternId === "fair_price_reversion"
-            ? false
-            : last.close > orbHigh &&
-              last.close >= vwap &&
-              rvol >= minRvol &&
-              upperWickRatio < 0.55;
+        upperWickRatio < 0.55;
+      return {
+        detected: ok,
+        direction: "long",
+        reason: ok ? "VWAP reclaim confirmed." : `RVOL ${rvol.toFixed(2)}x or pullback criteria not met.`,
+        score: ok ? 3.5 : 0,
+      };
+    }
+    if (pid === "bull_flag") {
+      const ok =
+        last.close > flagHigh &&
+        last.close > vwap &&
+        priorPullback.every((b) => b.low >= vwap - 1.0) &&
+        rvol >= minRvol &&
+        upperWickRatio < 0.55;
+      return {
+        detected: ok,
+        direction: "long",
+        reason: ok ? "Bull flag breakout confirmed." : `No bull flag breakout above ${flagHigh.toFixed(2)}.`,
+        score: ok ? 3.6 : 0,
+      };
+    }
+    const ok =
+      last.close > orbHigh && last.close >= vwap && rvol >= minRvol && upperWickRatio < 0.55;
+    const reason = ok
+      ? "15m ORB breakout confirmed."
+      : last.close <= orbHigh
+        ? `Close ${last.close.toFixed(2)} remains inside 15m ORB box (${orbLow.toFixed(2)} - ${orbHigh.toFixed(2)}) — standing pat.`
+        : upperWickRatio >= 0.55
+          ? `Upper rejection wick trap (${Math.round(upperWickRatio * 100)}% wick) above ORB high ${orbHigh.toFixed(2)} — filtered out.`
+          : `RVOL ${rvol.toFixed(2)}x below threshold — quiet veto.`;
+    return { detected: ok, direction: "long", reason, score: ok ? (rvol >= 1.75 ? 4.0 : 3.2) : 0 };
+  };
 
-  const setupDirection: "long" | "short" = isFairPriceRevShort ? "short" : "long";
-  const detected = isCleanLong || isFairPriceRevShort;
+  const singleResults = evaluatedPatterns.map((pid, idx) => ({
+    idx,
+    pid,
+    ...evalSingleOffline(pid),
+  }));
+  const passed = singleResults.filter((r) => r.detected);
+  const combinedTrace = singleResults
+    .map((r) => `pattern=${r.pid} symbol=${symbol} tf=${req.timeframe} rvol=${rvol.toFixed(2)}x -> ${r.reason}`)
+    .join(" | ");
 
-  if (!detected) {
-    const reason =
-      patternId === "opening_drive_bos"
-        ? "Opening drive continuation window expired (> 15m from session open) or unconfirmed."
-        : patternId === "fair_price_reversion"
-          ? "No confirmed Fair Price reversion trigger."
-          : last.close <= orbHigh
-            ? `Close ${last.close.toFixed(2)} remains inside 15m ORB box (${orbLow.toFixed(2)} - ${orbHigh.toFixed(2)}) — standing pat.`
-            : upperWickRatio >= 0.55
-              ? `Upper rejection wick trap (${Math.round(upperWickRatio * 100)}% wick) above ORB high ${orbHigh.toFixed(2)} — filtered out.`
-              : `RVOL ${rvol.toFixed(2)}x below threshold — quiet veto.`;
+  if (passed.length === 0) {
+    const primaryReason = singleResults[0]?.reason ?? "No setup detected.";
     const proof = ProvenanceRecordSchema.parse({
       proof_id: proofId,
       created_at_utc: last.timestamp_utc,
       symbol,
       timeframe: req.timeframe,
-      pattern_id: patternId,
+      pattern_id: evaluatedPatterns[0],
       input_bars: bars,
       stage0_passed: false,
-      stage0_trace: `pattern=${patternId} symbol=${symbol} tf=${req.timeframe} rvol=${rvol.toFixed(2)}x -> ${reason}`,
+      stage0_trace: combinedTrace,
       tokens_spent: 0,
       account_evaluation_traces: [],
+      evaluated_patterns: evaluatedPatterns,
+      confluence_patterns: [],
+      arbitration_outcome: "NONE_DETECTED",
     });
     offlineWatchman.proofs.set(proofId, proof);
     return {
       detected: false,
       proof_id: proofId,
-      heartbeat_message: reason,
+      heartbeat_message:
+        evaluatedPatterns.length > 1
+          ? singleResults.find((r) => r.reason.startsWith("SESSION_ANCHOR_MISSING"))?.reason ??
+            primaryReason
+          : primaryReason,
       envelope: null,
       input_bars: bars,
       alert_dispatched: false,
       alert_preview: null,
+      session_context: sessionContext,
     };
   }
+
+  const longPassed = passed.filter((r) => r.direction === "long");
+  const shortPassed = passed.filter((r) => r.direction === "short");
+  const conflictPolicy: ConflictResolutionPolicy = req.conflict_policy ?? "stand_aside";
+  let arbitrationOutcome: PlaybookArbitrationOutcome = "SINGLE_DETECTED";
+  let sameDirPassed = passed;
+
+  if (longPassed.length > 0 && shortPassed.length > 0) {
+    if (conflictPolicy === "stand_aside") {
+      const conflictMsg = `Playbook conflict: ${longPassed.map((r) => r.pid).join(", ")} (long) vs ${shortPassed.map((r) => r.pid).join(", ")} (short) — standing aside.`;
+      const proof = ProvenanceRecordSchema.parse({
+        proof_id: proofId,
+        created_at_utc: last.timestamp_utc,
+        symbol,
+        timeframe: req.timeframe,
+        pattern_id: passed[0].pid,
+        input_bars: bars,
+        stage0_passed: false,
+        stage0_trace: `${conflictMsg} | ${combinedTrace}`,
+        tokens_spent: 0,
+        account_evaluation_traces: [],
+        evaluated_patterns: evaluatedPatterns,
+        confluence_patterns: [],
+        arbitration_outcome: "CONFLICT_STAND_ASIDE",
+      });
+      offlineWatchman.proofs.set(proofId, proof);
+      return {
+        detected: false,
+        proof_id: proofId,
+        heartbeat_message: conflictMsg,
+        envelope: null,
+        input_bars: bars,
+        alert_dispatched: false,
+        alert_preview: null,
+        session_context: sessionContext,
+      };
+    }
+    sameDirPassed = passed[0].direction === "long" ? longPassed : shortPassed;
+    arbitrationOutcome = "PRIORITY_RESOLVED";
+  }
+
+  sameDirPassed.sort((a, b) => b.score - a.score || a.idx - b.idx);
+  const winner = sameDirPassed[0];
+  const patternId: ClassicPatternId = winner.pid;
+  const setupDirection: "long" | "short" = winner.direction;
+  const confluencePatterns: ClassicPatternId[] = sameDirPassed.slice(1).map((r) => r.pid);
+  if (arbitrationOutcome !== "PRIORITY_RESOLVED") {
+    arbitrationOutcome = confluencePatterns.length > 0 ? "CONFLUENCE_BOOSTED" : "SINGLE_DETECTED";
+  }
+  const isJjPattern =
+    patternId === "opening_drive_bos" || patternId === "fair_price_reversion";
 
   if (patternId === "fair_price_reversion" && req.unexpected_news_repricing) {
     const vetoReason =
@@ -1679,6 +1903,9 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
       stage2_prompt_sha256: null,
       tokens_spent: 0,
       account_evaluation_traces: [],
+      evaluated_patterns: evaluatedPatterns,
+      confluence_patterns: confluencePatterns,
+      arbitration_outcome: arbitrationOutcome,
     });
     offlineWatchman.proofs.set(proofId, proof);
     return {
@@ -1689,12 +1916,10 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
       input_bars: bars,
       alert_dispatched: false,
       alert_preview: null,
+      session_context: sessionContext,
     };
   }
 
-  const atrSimple =
-    bars.reduce((acc, b) => acc + (b.high - b.low), 0) / Math.max(1, bars.length);
-  const bracketTier = openRangePts >= 25.0 ? "expanded_50_76" : "standard_25_38";
   const bracketStopPts = bracketTier === "expanded_50_76" ? 50.0 : 25.0;
   const stopPrice = isJjPattern
     ? roundTick(
@@ -1714,13 +1939,14 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
       );
   const stopPts = Math.round(Math.abs(last.close - stopPrice) * 10000) / 10000;
   const stopTicks = Math.max(1, Math.round(stopPts / spec.tickSize));
-  const grade: SetupGrade = isJjPattern
-    ? "A+"
-    : rvol >= 1.75
+  const grade: SetupGrade =
+    isJjPattern || confluencePatterns.length > 0
       ? "A+"
-      : rvol >= 1.45
-        ? "A"
-        : "B+";
+      : rvol >= 1.75
+        ? "A+"
+        : rvol >= 1.45
+          ? "A"
+          : "B+";
   const gradeRank: Record<SetupGrade, number> = { "A+": 4, A: 3, "B+": 2, B: 1, PASS: 0 };
 
   const policy = req.routing_policy ?? offlineWatchman.routingPolicy;
@@ -2033,14 +2259,22 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
         opening_candle_range_pts: isJjPattern ? openRangePts : null,
         volatility_bracket_tier: isJjPattern ? bracketTier : null,
         fair_price_relocated: false,
+        anchor_status: anchorStatus,
+        initial_open_anchor: anchorStatus === "SESSION_ANCHOR_MISSING" ? null : fairAnchor,
       },
-      thesis_summary: `${thesisLabel} (RVOL ${rvol.toFixed(2)}x, stop ${stopTicks} ticks).`,
+      thesis_summary:
+        `${thesisLabel} (RVOL ${rvol.toFixed(2)}x, stop ${stopTicks} ticks).` +
+        (confluencePatterns.length > 0
+          ? ` [Confluence: ${confluencePatterns.map((p) => `+${p}`).join(", ")}]`
+          : ""),
       bear_risks: [
         `Entry sits ${(last.close - vwap).toFixed(2)} pts above VWAP (${vwap.toFixed(2)}); favor a limit fill.`,
         `Confirm follow-through holds above structure.`,
       ],
       validity_window_seconds: validityWindowSec,
       valid_until_utc: validUntilUtc,
+      confluence_patterns: confluencePatterns,
+      arbitration_outcome: arbitrationOutcome,
     },
     routing_policy: policy,
     account_plans: accountPlans,
@@ -2055,7 +2289,13 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
     pattern_id: patternId,
     input_bars: bars,
     stage0_passed: true,
-    stage0_trace: `pattern=${patternId} symbol=${symbol} tf=${req.timeframe} orb=[${orbLow.toFixed(2)}, ${orbHigh.toFixed(2)}] vwap=${vwap.toFixed(2)} rvol=${rvol.toFixed(2)}x`,
+    stage0_trace:
+      (evaluatedPatterns.length > 1
+        ? `playbook=${evaluatedPatterns.join(",")} outcome=${arbitrationOutcome} primary=${patternId}` +
+          (confluencePatterns.length > 0 ? ` confluence=${confluencePatterns.join(",")}` : "") +
+          " | "
+        : "") +
+      `pattern=${patternId} symbol=${symbol} tf=${req.timeframe} orb=[${orbLow.toFixed(2)}, ${orbHigh.toFixed(2)}] vwap=${vwap.toFixed(2)} rvol=${rvol.toFixed(2)}x`,
     stage1_decision: {
       provider_used: "offline_deterministic",
       latency_ms: 0.4,
@@ -2095,6 +2335,9 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
       (p) =>
         `${p.account_label} [${p.account_stage}] -> ${p.routing_decision}: ${p.recommended_contracts}x ${p.execution_symbol} (risk=$${p.dollar_risk_usd.toFixed(2)})`
     ),
+    evaluated_patterns: evaluatedPatterns,
+    confluence_patterns: confluencePatterns,
+    arbitration_outcome: arbitrationOutcome,
   });
   offlineWatchman.proofs.set(proofId, proof);
 
@@ -2106,6 +2349,7 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
     input_bars: bars,
     alert_dispatched: true,
     alert_preview: `[FastPath Grade ${grade}] ${symbol} ${req.timeframe} (${patternId})`,
+    session_context: sessionContext,
   };
 }
 

@@ -7,6 +7,9 @@ import {
   FuturesRootSymbol,
   OHLCVBar,
   RuleProfile,
+  SessionAnchorOverride,
+  SessionContextTelemetry,
+  SessionPlaybookPreset,
   SetupEvaluationEnvelope,
   SetupGrade,
   SetupTimeframe,
@@ -17,6 +20,10 @@ interface LiveWatchViewProps {
   symbol: FuturesRootSymbol;
   timeframe: SetupTimeframe;
   patternId: ClassicPatternId;
+  activePatternIds?: ClassicPatternId[];
+  playbookPreset?: SessionPlaybookPreset;
+  sessionContext?: SessionContextTelemetry | null;
+  anchorOverride?: SessionAnchorOverride | null;
   minGrade: SetupGrade;
   htfEnabled: boolean;
   pushEnabled: boolean;
@@ -39,6 +46,10 @@ interface LiveWatchViewProps {
   onTogglePause: () => void;
   onToggleWhy: () => void;
   onToggleNewsDrift?: () => void;
+  onToggleQuickJjSimonPlaybook?: () => void;
+  onApplyAnchorOverride?: (override: SessionAnchorOverride) => void;
+  onClearAnchorOverride?: () => void;
+  onSimulateLateStart?: () => void;
   onUnlockExpired?: () => void;
   onBackToWatch: () => void;
   onOpenProof: (proofId: string) => void;
@@ -242,6 +253,10 @@ export function LiveWatchView({
   symbol,
   timeframe,
   patternId,
+  activePatternIds,
+  playbookPreset = "single_custom",
+  sessionContext = null,
+  anchorOverride = null,
   minGrade,
   htfEnabled,
   pushEnabled,
@@ -264,6 +279,10 @@ export function LiveWatchView({
   onTogglePause,
   onToggleWhy,
   onToggleNewsDrift,
+  onToggleQuickJjSimonPlaybook,
+  onApplyAnchorOverride,
+  onClearAnchorOverride,
+  onSimulateLateStart,
   onUnlockExpired,
   onBackToWatch,
   onOpenProof,
@@ -277,6 +296,23 @@ export function LiveWatchView({
   const [clock, setClock] = useState(() => getEtClockParts());
   const [copied, setCopied] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [anchorDrawerOpen, setAnchorDrawerOpen] = useState(false);
+  const [ovFairPrice, setOvFairPrice] = useState(
+    anchorOverride?.fair_price_anchor != null ? String(anchorOverride.fair_price_anchor) : ""
+  );
+  const [ovOpenRange, setOvOpenRange] = useState(
+    anchorOverride?.opening_candle_range_pts != null
+      ? String(anchorOverride.opening_candle_range_pts)
+      : ""
+  );
+  const [ovOrbLow, setOvOrbLow] = useState(
+    anchorOverride?.orb_15m_low != null ? String(anchorOverride.orb_15m_low) : ""
+  );
+  const [ovOrbHigh, setOvOrbHigh] = useState(
+    anchorOverride?.orb_15m_high != null ? String(anchorOverride.orb_15m_high) : ""
+  );
+  const armedIds = activePatternIds && activePatternIds.length > 0 ? activePatternIds : [patternId];
+  const isJjPlaybookOn = playbookPreset === "jjsimon_full_session";
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -381,20 +417,43 @@ export function LiveWatchView({
               </span>
             </div>
             <p id="live-scope-subtitle" className="text-xs text-slate-400">
-              {patternId === "vwap_reclaim"
-                ? "VWAP Reclaim"
-                : patternId === "bull_flag"
-                  ? "Bull Flag"
-                  : patternId === "opening_drive_bos"
-                    ? "Opening Drive BOS"
-                    : patternId === "fair_price_reversion"
-                      ? "Fair Price Reversion"
-                      : "15m ORB"}
+              {armedIds.length > 1
+                ? playbookPreset === "jjsimon_full_session"
+                  ? `Playbook: JJ Simon Full Session (${armedIds.length} armed)`
+                  : playbookPreset === "classic_momentum"
+                    ? `Playbook: Classic Momentum (${armedIds.length} armed)`
+                    : playbookPreset === "all_patterns"
+                      ? `Playbook: All 5 Detectors (${armedIds.length} armed)`
+                      : `Playbook: ${armedIds.length} armed`
+                : patternId === "vwap_reclaim"
+                  ? "VWAP Reclaim"
+                  : patternId === "bull_flag"
+                    ? "Bull Flag"
+                    : patternId === "opening_drive_bos"
+                      ? "Opening Drive BOS"
+                      : patternId === "fair_price_reversion"
+                        ? "Fair Price Reversion"
+                        : "15m ORB"}
               {htfEnabled ? " · +15m/1h context" : ""} · Alert &gt;= {minGrade}
             </p>
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              id="btn-toggle-anchor-drawer"
+              type="button"
+              aria-expanded={anchorDrawerOpen}
+              onClick={() => setAnchorDrawerOpen((prev) => !prev)}
+              className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
+                sessionContext?.anchor_status === "SESSION_ANCHOR_MISSING"
+                  ? "border-amber-500/70 bg-amber-500/15 text-amber-200"
+                  : anchorOverride
+                    ? "border-sky-500/60 bg-sky-500/15 text-sky-200"
+                    : "border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500"
+              }`}
+            >
+              Session Anchors
+            </button>
             <div className="text-left sm:text-right">
               <div
                 id="live-et-clock"
@@ -434,6 +493,218 @@ export function LiveWatchView({
           />
         </div>
       </section>
+
+      {/* SURFACE 1A: PERSISTENT SESSION CONTEXT STRIP */}
+      {sessionContext || anchorOverride || anchorDrawerOpen ? (
+        <section
+          id="session-context-strip"
+          aria-label="Persistent session context telemetry"
+          className="space-y-3 rounded-xl border border-slate-800 bg-[#0c121e] px-4 py-3 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                id="session-anchor-badge"
+                className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold ${
+                  sessionContext?.anchor_status === "SESSION_ANCHOR_MISSING"
+                    ? "border border-amber-500/50 bg-amber-500/15 text-amber-200"
+                    : sessionContext?.anchor_status === "ANCHORED_FROM_OVERRIDE" || anchorOverride
+                      ? "border border-sky-500/50 bg-sky-500/15 text-sky-200"
+                      : "border border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                }`}
+              >
+                {sessionContext?.anchor_status === "SESSION_ANCHOR_MISSING"
+                  ? "Anchor Missing (Late Start)"
+                  : sessionContext?.anchor_status === "ANCHORED_FROM_OVERRIDE" || anchorOverride
+                    ? "Override Anchored"
+                    : "09:30 Open Anchored"}
+              </span>
+              <span className="font-mono text-slate-300">
+                Fair Price:{" "}
+                <strong className="text-slate-100">
+                  {sessionContext?.fair_price_anchor != null
+                    ? sessionContext.fair_price_anchor.toFixed(2)
+                    : anchorOverride?.fair_price_anchor != null
+                      ? anchorOverride.fair_price_anchor.toFixed(2)
+                      : "—"}
+                </strong>
+                {sessionContext?.fair_price_relocated ? (
+                  <span className="ml-1.5 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] text-amber-200">
+                    Relocated Box
+                  </span>
+                ) : null}
+              </span>
+              <span className="font-mono text-slate-300">
+                Bracket:{" "}
+                <strong className="text-slate-100">
+                  {sessionContext?.volatility_bracket_tier === "expanded_50_76"
+                    ? "50/76"
+                    : sessionContext?.volatility_bracket_tier === "standard_25_38"
+                      ? "25/38"
+                      : "—"}
+                </strong>
+                {sessionContext?.opening_candle_range_pts != null
+                  ? ` (${sessionContext.opening_candle_range_pts.toFixed(1)}pt open)`
+                  : ""}
+              </span>
+              <span className="font-mono text-slate-300">
+                15m ORB:{" "}
+                <strong className="text-slate-100">
+                  {sessionContext?.orb_15m_low != null && sessionContext?.orb_15m_high != null
+                    ? `${sessionContext.orb_15m_low.toFixed(0)}–${sessionContext.orb_15m_high.toFixed(0)}`
+                    : "—"}
+                </strong>
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-slate-400">
+              {sessionContext ? (
+                <>
+                  <span>
+                    VWAP <strong className="text-sky-300">{sessionContext.session_vwap.toFixed(2)}</strong>
+                  </span>
+                  <span>
+                    RVOL <strong className="text-emerald-300">{sessionContext.rvol.toFixed(2)}x</strong>
+                  </span>
+                  <span>{sessionContext.bar_count} bars</span>
+                </>
+              ) : null}
+            </div>
+          </div>
+
+          {anchorDrawerOpen ? (
+            <div
+              id="session-anchor-drawer"
+              className="space-y-3 border-t border-slate-800 pt-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-slate-400">
+                  Joining after <span className="font-mono text-slate-200">09:30 ET</span>? Enter the
+                  morning anchors off your chart so Fair Price Reversion and ORB stay accurate.
+                </p>
+                <button
+                  id="btn-prefill-morning-anchors"
+                  type="button"
+                  onClick={() => {
+                    setOvFairPrice("21430.00");
+                    setOvOpenRange("18.0");
+                    setOvOrbLow("21426.00");
+                    setOvOrbHigh("21466.00");
+                  }}
+                  className="rounded-md border border-sky-500/60 bg-sky-500/10 px-2.5 py-1 font-mono text-[11px] text-sky-200 hover:bg-sky-500/20"
+                >
+                  Fill 09:30 Chart Values (21430 / 18pt / ORB)
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                <div>
+                  <label
+                    htmlFor="inp-override-fair-price"
+                    className="mb-1 block text-[11px] text-slate-400"
+                  >
+                    09:30 Fair Price
+                  </label>
+                  <input
+                    id="inp-override-fair-price"
+                    type="number"
+                    step="0.25"
+                    placeholder="21430.00"
+                    value={ovFairPrice}
+                    onChange={(e) => setOvFairPrice(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="inp-override-open-range"
+                    className="mb-1 block text-[11px] text-slate-400"
+                  >
+                    09:30 Bar Range (pts)
+                  </label>
+                  <input
+                    id="inp-override-open-range"
+                    type="number"
+                    step="0.25"
+                    placeholder="18.0"
+                    value={ovOpenRange}
+                    onChange={(e) => setOvOpenRange(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="inp-override-orb-low"
+                    className="mb-1 block text-[11px] text-slate-400"
+                  >
+                    15m ORB Low
+                  </label>
+                  <input
+                    id="inp-override-orb-low"
+                    type="number"
+                    step="0.25"
+                    placeholder="21426.00"
+                    value={ovOrbLow}
+                    onChange={(e) => setOvOrbLow(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="inp-override-orb-high"
+                    className="mb-1 block text-[11px] text-slate-400"
+                  >
+                    15m ORB High
+                  </label>
+                  <input
+                    id="inp-override-orb-high"
+                    type="number"
+                    step="0.25"
+                    placeholder="21466.00"
+                    value={ovOrbHigh}
+                    onChange={(e) => setOvOrbHigh(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-slate-100"
+                  />
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  id="btn-apply-anchor-override"
+                  type="button"
+                  onClick={() => {
+                    const fp = Number(ovFairPrice);
+                    const rng = Number(ovOpenRange);
+                    const lo = Number(ovOrbLow);
+                    const hi = Number(ovOrbHigh);
+                    const override: SessionAnchorOverride = {
+                      fair_price_anchor: Number.isFinite(fp) && fp > 0 ? fp : null,
+                      opening_candle_range_pts: Number.isFinite(rng) && rng >= 0 ? rng : null,
+                      orb_15m_low: Number.isFinite(lo) && lo > 0 ? lo : null,
+                      orb_15m_high: Number.isFinite(hi) && hi > 0 ? hi : null,
+                    };
+                    onApplyAnchorOverride?.(override);
+                  }}
+                  className="rounded-lg border border-emerald-500 bg-emerald-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-emerald-400"
+                >
+                  Apply Anchors &amp; Re-Scan
+                </button>
+                <button
+                  id="btn-clear-anchor-override"
+                  type="button"
+                  onClick={() => {
+                    setOvFairPrice("");
+                    setOvOpenRange("");
+                    setOvOrbLow("");
+                    setOvOrbHigh("");
+                    onClearAnchorOverride?.();
+                  }}
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-slate-300 hover:border-slate-500"
+                >
+                  Clear Override
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
 
       {/* SURFACE 1B: COMPACT ACTIVE IN-FLIGHT POSITION STRIP */}
       {activeAccount.active_position ? (
@@ -559,6 +830,14 @@ export function LiveWatchView({
                   Grade {setup.setup_grade} Alert · {alertTimeEt} {timeframe} close ·{" "}
                   {Math.round(setup.calibrated_probability * 100)}% calibrated confidence
                 </span>
+                {setup.confluence_patterns && setup.confluence_patterns.length > 0 ? (
+                  <span
+                    id="verdict-confluence-badge"
+                    className="rounded-full border border-sky-500/50 bg-sky-500/15 px-2.5 py-1 font-mono text-xs font-medium text-sky-200"
+                  >
+                    +{setup.confluence_patterns.join(", +")} confluence
+                  </span>
+                ) : null}
                 <span
                   id="signal-validity-pill"
                   className={`rounded-full px-2.5 py-1 font-mono text-xs font-medium tabular-nums ${
@@ -925,6 +1204,35 @@ export function LiveWatchView({
                 }`}
               >
                 Shock News Drift: {newsDriftActive ? "ON" : "OFF"}
+              </button>
+            ) : null}
+            {onToggleQuickJjSimonPlaybook ? (
+              <button
+                id="btn-quick-jjsimon-playbook"
+                type="button"
+                aria-pressed={isJjPlaybookOn}
+                onClick={onToggleQuickJjSimonPlaybook}
+                className={`rounded-full border px-3 py-1.5 text-xs font-medium ${
+                  isJjPlaybookOn
+                    ? "border-emerald-500 bg-emerald-500/15 text-emerald-200"
+                    : "border-slate-700 bg-slate-900 text-slate-300 hover:border-emerald-500/60"
+                }`}
+              >
+                JJ Simon Playbook: {isJjPlaybookOn ? "ON" : "OFF"}
+              </button>
+            ) : null}
+            {onSimulateLateStart ? (
+              <button
+                id="btn-sim-late-start"
+                type="button"
+                disabled={isEvaluating}
+                onClick={() => {
+                  setAnchorDrawerOpen(true);
+                  onSimulateLateStart();
+                }}
+                className="rounded-full border border-amber-500/60 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/20 disabled:opacity-40"
+              >
+                Simulate 09:45 ET Late Start
               </button>
             ) : null}
           </div>

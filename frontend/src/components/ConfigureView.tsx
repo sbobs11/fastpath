@@ -4,9 +4,11 @@ import {
   AccountStage,
   AccountState,
   ClassicPatternId,
+  ConflictResolutionPolicy,
   FuturesRootSymbol,
   PortfolioRoutingPolicy,
   RuleProfile,
+  SessionPlaybookPreset,
   SetupGrade,
   SetupTimeframe,
 } from "../types/contracts";
@@ -15,6 +17,10 @@ interface ConfigureViewProps {
   symbol: FuturesRootSymbol;
   timeframe: SetupTimeframe;
   patternId: ClassicPatternId;
+  activePatternIds?: ClassicPatternId[];
+  playbookPreset?: SessionPlaybookPreset;
+  conflictPolicy?: ConflictResolutionPolicy;
+  requireSessionAnchor?: boolean;
   minGrade: SetupGrade;
   htfEnabled: boolean;
   pushEnabled: boolean;
@@ -29,6 +35,10 @@ interface ConfigureViewProps {
   onChangeSymbol: (symbol: FuturesRootSymbol) => void;
   onChangeTimeframe: (timeframe: SetupTimeframe) => void;
   onChangePattern: (patternId: ClassicPatternId) => void;
+  onTogglePatternId?: (patternId: ClassicPatternId) => void;
+  onSelectPlaybookPreset?: (preset: SessionPlaybookPreset) => void;
+  onChangeConflictPolicy?: (policy: ConflictResolutionPolicy) => void;
+  onToggleRequireSessionAnchor?: () => void;
   onChangeMinGrade: (grade: SetupGrade) => void;
   onToggleHtf: () => void;
   onTogglePush: () => void;
@@ -43,6 +53,14 @@ interface ConfigureViewProps {
   onSeedDemoPortfolio?: () => Promise<void>;
   onUpdateRoutingPolicy?: (policy: PortfolioRoutingPolicy) => Promise<void>;
 }
+
+const PATTERN_OPTIONS: ReadonlyArray<{ id: ClassicPatternId; label: string; hint: string }> = [
+  { id: "orb_15m", label: "15m ORB Breakout", hint: "RVOL ≥ 1.3x · VWAP align" },
+  { id: "vwap_reclaim", label: "VWAP Reclaim", hint: "RVOL ≥ 1.2x · Pullback cross" },
+  { id: "bull_flag", label: "Bull Flag Continuation", hint: "RVOL ≥ 1.2x · Above VWAP" },
+  { id: "opening_drive_bos", label: "Opening Drive BOS", hint: "First 15m · 25/38 or 50/76" },
+  { id: "fair_price_reversion", label: "Fair Price Reversion", hint: "Session Anchor · 2×BOS >11 ET" },
+];
 
 function serializeRuleProfileYaml(profile: RuleProfile): string {
   const lines = [
@@ -73,6 +91,10 @@ export function ConfigureView({
   symbol,
   timeframe,
   patternId,
+  activePatternIds,
+  playbookPreset = "single_custom",
+  conflictPolicy = "stand_aside",
+  requireSessionAnchor = false,
   minGrade,
   htfEnabled,
   pushEnabled,
@@ -87,6 +109,10 @@ export function ConfigureView({
   onChangeSymbol,
   onChangeTimeframe,
   onChangePattern,
+  onTogglePatternId,
+  onSelectPlaybookPreset,
+  onChangeConflictPolicy,
+  onToggleRequireSessionAnchor,
   onChangeMinGrade,
   onToggleHtf,
   onTogglePush,
@@ -101,6 +127,7 @@ export function ConfigureView({
   onSeedDemoPortfolio,
   onUpdateRoutingPolicy,
 }: ConfigureViewProps) {
+  const armedIds = activePatternIds && activePatternIds.length > 0 ? activePatternIds : [patternId];
   const [yamlOpen, setYamlOpen] = useState(false);
   const [yamlText, setYamlText] = useState(() => serializeRuleProfileYaml(activeProfile));
   const [isApplying, setIsApplying] = useState(false);
@@ -223,6 +250,138 @@ export function ConfigureView({
               <span>Include 15m / 1h HTF Levels</span>
               <span className="font-mono">{htfEnabled ? "ON" : "OFF"}</span>
             </button>
+          </div>
+        </div>
+
+        {/* Multi-Detector Session Playbook Selector */}
+        <div
+          id="cfg-playbook-panel"
+          className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="font-semibold text-slate-100">
+                Session Playbook (Multi-Detector Tracking)
+              </div>
+              <p className="mt-0.5 text-slate-400">
+                Arm one or more Stage 0 detectors simultaneously (<span className="font-mono">0</span> extra LLM tokens).
+                JJ Simon&apos;s session hands off naturally from Opening Drive (09:30–09:45 ET) to Fair Price Reversion.
+              </p>
+            </div>
+            <span className="rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 font-mono text-[11px] text-slate-200">
+              {armedIds.length} armed · {playbookPreset}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <button
+              id="btn-preset-jjsimon"
+              type="button"
+              onClick={() => onSelectPlaybookPreset?.("jjsimon_full_session")}
+              className={`rounded-lg border px-3 py-1.5 font-medium ${
+                playbookPreset === "jjsimon_full_session"
+                  ? "border-emerald-500 bg-emerald-500/15 text-emerald-200"
+                  : "border-slate-700 bg-slate-900 text-slate-300 hover:border-emerald-500/60"
+              }`}
+            >
+              JJ Simon Full Session (2)
+            </button>
+            <button
+              id="btn-preset-momentum"
+              type="button"
+              onClick={() => onSelectPlaybookPreset?.("classic_momentum")}
+              className={`rounded-lg border px-3 py-1.5 font-medium ${
+                playbookPreset === "classic_momentum"
+                  ? "border-sky-500 bg-sky-500/15 text-sky-200"
+                  : "border-slate-700 bg-slate-900 text-slate-300 hover:border-sky-500/60"
+              }`}
+            >
+              Classic Momentum (3)
+            </button>
+            <button
+              id="btn-preset-all"
+              type="button"
+              onClick={() => onSelectPlaybookPreset?.("all_patterns")}
+              className={`rounded-lg border px-3 py-1.5 font-medium ${
+                playbookPreset === "all_patterns"
+                  ? "border-amber-500 bg-amber-500/15 text-amber-200"
+                  : "border-slate-700 bg-slate-900 text-slate-300 hover:border-amber-500/60"
+              }`}
+            >
+              All 5 Detectors
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {PATTERN_OPTIONS.map((opt) => {
+              const checked = armedIds.includes(opt.id);
+              const onlyOneLeft = checked && armedIds.length <= 1;
+              return (
+                <label
+                  key={opt.id}
+                  htmlFor={`chk-pattern-${opt.id}`}
+                  className={`flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2 ${
+                    checked
+                      ? "border-emerald-500/50 bg-emerald-500/10 text-slate-100"
+                      : "border-slate-800 bg-slate-900/70 text-slate-400"
+                  }`}
+                >
+                  <input
+                    id={`chk-pattern-${opt.id}`}
+                    type="checkbox"
+                    checked={checked}
+                    disabled={onlyOneLeft}
+                    onChange={() => onTogglePatternId?.(opt.id)}
+                    className="mt-0.5 accent-emerald-500"
+                  />
+                  <span className="space-y-0.5">
+                    <span className="block font-medium text-slate-100">{opt.label}</span>
+                    <span className="block font-mono text-[11px] text-slate-400">{opt.hint}</span>
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 border-t border-slate-800 pt-3 sm:grid-cols-2">
+            <div>
+              <label
+                htmlFor="cfg-conflict-policy"
+                className="mb-1 block font-medium text-slate-400"
+              >
+                Opposing Signal Policy
+              </label>
+              <select
+                id="cfg-conflict-policy"
+                value={conflictPolicy}
+                onChange={(ev) =>
+                  onChangeConflictPolicy?.(ev.target.value as ConflictResolutionPolicy)
+                }
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+              >
+                <option value="stand_aside">Stand aside on conflicting signals (Safest)</option>
+                <option value="priority_order">Resolve by armed detector priority order</option>
+              </select>
+            </div>
+            <div className="flex flex-col justify-end">
+              <label
+                htmlFor="chk-require-session-anchor"
+                className={`flex cursor-pointer items-center justify-between rounded-lg border px-3 py-2 ${
+                  requireSessionAnchor
+                    ? "border-amber-500/60 bg-amber-500/10 text-amber-100"
+                    : "border-slate-700 bg-slate-950 text-slate-300"
+                }`}
+              >
+                <span>Strict 09:30 ET Session Anchor Guard</span>
+                <input
+                  id="chk-require-session-anchor"
+                  type="checkbox"
+                  checked={requireSessionAnchor}
+                  onChange={() => onToggleRequireSessionAnchor?.()}
+                  className="accent-amber-500"
+                />
+              </label>
+            </div>
           </div>
         </div>
 

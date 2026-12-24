@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from backend.adapters.base import (
     AdapterError,
@@ -30,12 +31,13 @@ from backend.core.account_evaluator import (
 )
 from backend.core.analytics import compute_analytics_summary, outcomes_to_csv
 from backend.core.chart_renderer import render_annotated_setup_png
-from backend.core.patterns import detect_pattern
+from backend.core.patterns import compute_session_context_telemetry, detect_pattern
 from backend.core.schemas import (
     AccountState,
     ActivePositionState,
     AnalyticsSummary,
     ClassicPatternId,
+    ConflictResolutionPolicy,
     ConnectionState,
     FuturesRootSymbol,
     OHLCVBar,
@@ -43,6 +45,8 @@ from backend.core.schemas import (
     PortfolioRoutingPolicy,
     ProvenanceRecord,
     RuleProfile,
+    SessionAnchorOverride,
+    SessionContextTelemetry,
     SetupEvaluationEnvelope,
     SetupGrade,
     SetupTimeframe,
@@ -55,11 +59,14 @@ from backend.db.models import (
     AccountStateRow,
     ProvenanceRow,
     RuleProfileRow,
+    SessionBarRow,
     TailoredOrderPlanRow,
     TradeOutcomeRow,
     TradeSetupRow,
 )
 from backend.extensions.notifications import NotificationPolicy
+
+_ET_ZONE = ZoneInfo("America/New_York")
 
 router = APIRouter(prefix="/api", tags=["watchman"])
 ContainerDep = Annotated[AppContainer, Depends(get_container)]
@@ -106,11 +113,18 @@ class EvaluateCloseRequest(BaseModel):
     symbol: FuturesRootSymbol = "MNQ"
     timeframe: SetupTimeframe = "5m"
     pattern_id: ClassicPatternId = "orb_15m"
+    pattern_ids: list[ClassicPatternId] | None = None
+    conflict_policy: ConflictResolutionPolicy = "stand_aside"
+    anchor_override: SessionAnchorOverride | None = None
+    require_session_anchor: bool = False
+    use_session_buffer: bool = False
+    persist_to_session_buffer: bool = False
     min_rvol: float | None = Field(default=None, ge=0.0)
     min_grade: SetupGrade = "A"
     slack_enabled: bool = False
     unexpected_news_repricing: bool = False
     fixture_id: str | None = None
+    start_idx: int = Field(default=0, ge=0, le=499)
     slice_len: int | None = Field(default=None, ge=1, le=500)
     bars: list[OHLCVBar] | None = None
     clock_utc: datetime | None = None
@@ -130,6 +144,29 @@ class EvaluateCloseResponse(BaseModel):
     input_bars: list[OHLCVBar]
     alert_dispatched: bool = False
     alert_preview: str | None = None
+    session_context: SessionContextTelemetry | None = None
+
+
+class SessionBarUpsertRequest(BaseModel):
+    """Payload to append/upsert closed intraday bars into the persistent session buffer."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    symbol: FuturesRootSymbol = "MNQ"
+    timeframe: SetupTimeframe = "5m"
+    bars: list[OHLCVBar] = Field(min_length=1)
+
+
+class SessionBarsResponse(BaseModel):
+    """Buffered session bars plus live computed session context telemetry."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    symbol: FuturesRootSymbol
+    timeframe: SetupTimeframe
+    session_date_et: str | None = None
+    bars: list[OHLCVBar] = Field(default_factory=list)
+    session_context: SessionContextTelemetry | None = None
 
 
 class RecordOutcomeRequest(BaseModel):
@@ -229,8 +266,77 @@ def _load_active_account(container: AppContainer) -> AccountState:
     )
 
 
+def session_key_et(ts_utc: datetime) -> str:
+    """Return CME trading session date YYYY-MM-DD in ET (18:00+ ET rolls to next day)."""
+    et_dt = ts_utc.astimezone(_ET_ZONE)
+    sess_date = et_dt.date() + timedelta(days=1) if et_dt.hour >= 18 else et_dt.date()
+    return sess_date.isoformat()
+
+
+def _merge_bars_deduped(
+    existing: list[OHLCVBar],
+    incoming: list[OHLCVBar],
+) -> list[OHLCVBar]:
+    by_ts: dict[datetime, OHLCVBar] = {}
+    for bar in existing:
+        by_ts[bar.timestamp_utc.astimezone(UTC)] = bar
+    for bar in incoming:
+        by_ts[bar.timestamp_utc.astimezone(UTC)] = bar
+    return [by_ts[k] for k in sorted(by_ts.keys())]
+
+
+def _upsert_session_bars(
+    container: AppContainer,
+    symbol: FuturesRootSymbol,
+    timeframe: SetupTimeframe,
+    bars: list[OHLCVBar],
+) -> str:
+    last_session = session_key_et(bars[-1].timestamp_utc)
+    with container.session_factory() as session:
+        for bar in bars:
+            ts_utc = bar.timestamp_utc.astimezone(UTC)
+            sess_date = session_key_et(ts_utc)
+            bar_key = f"{symbol}:{timeframe}:{ts_utc.isoformat()}"
+            session.merge(
+                SessionBarRow(
+                    bar_key=bar_key,
+                    symbol=symbol,
+                    timeframe=timeframe,
+                    session_date_et=sess_date,
+                    timestamp_utc=ts_utc,
+                    payload_json=bar.model_dump_json(),
+                )
+            )
+        session.commit()
+    return last_session
+
+
+def _load_session_bars(
+    container: AppContainer,
+    symbol: FuturesRootSymbol,
+    timeframe: SetupTimeframe,
+    session_date_et: str | None = None,
+) -> tuple[str | None, list[OHLCVBar]]:
+    with container.session_factory() as session:
+        stmt = select(SessionBarRow).where(
+            SessionBarRow.symbol == symbol,
+            SessionBarRow.timeframe == timeframe,
+        )
+        if session_date_et is not None:
+            stmt = stmt.where(SessionBarRow.session_date_et == session_date_et)
+        rows = session.scalars(stmt.order_by(SessionBarRow.timestamp_utc)).all()
+    if not rows:
+        return session_date_et, []
+    resolved_date = session_date_et or rows[-1].session_date_et
+    filtered = [r for r in rows if r.session_date_et == resolved_date]
+    bars = [OHLCVBar.model_validate_json(r.payload_json) for r in filtered]
+    return resolved_date, bars
+
+
 def _load_fixture_bars(
-    fixture_id: str, slice_len: int | None
+    fixture_id: str,
+    slice_len: int | None,
+    start_idx: int = 0,
 ) -> tuple[list[OHLCVBar], FuturesRootSymbol]:
     if fixture_id not in _ALLOWED_FIXTURE_IDS:
         raise HTTPException(
@@ -247,11 +353,18 @@ def _load_fixture_bars(
     bars = [OHLCVBar.model_validate(item) for item in payload["bars"]]
     symbol: FuturesRootSymbol = payload["symbol"]
     if slice_len is not None:
-        bars = bars[:slice_len]
+        bars = bars[start_idx:slice_len]
     elif fixture_id == "mnq_5m_opening_drive_high_vol":
-        bars = bars[:3]
+        bars = bars[start_idx:3]
     elif len(bars) > 8:
-        bars = bars[:8]
+        bars = bars[start_idx:8]
+    elif start_idx > 0:
+        bars = bars[start_idx:]
+    if not bars:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Fixture slice [{start_idx}:{slice_len}] returned no bars.",
+        )
     return bars, symbol
 
 
@@ -362,16 +475,43 @@ def _evaluate_and_persist_bars(
     account_override: AccountState | None,
     routing_policy_override: PortfolioRoutingPolicy | None = None,
     unexpected_news_repricing: bool = False,
+    pattern_ids: list[ClassicPatternId] | None = None,
+    conflict_policy: ConflictResolutionPolicy = "stand_aside",
+    anchor_override: SessionAnchorOverride | None = None,
+    require_session_anchor: bool = False,
+    use_session_buffer: bool = False,
+    persist_to_session_buffer: bool = False,
 ) -> EvaluateCloseResponse:
+    if persist_to_session_buffer:
+        _upsert_session_bars(container, symbol, timeframe, bars)
+    if use_session_buffer:
+        sess_date = session_key_et(bars[-1].timestamp_utc)
+        _resolved_date, buffered = _load_session_bars(container, symbol, timeframe, sess_date)
+        if buffered:
+            bars = _merge_bars_deduped(buffered, bars)
+
     resolved_clock = clock_utc or bars[-1].timestamp_utc
-    setup, provenance = container.setup_engine.evaluate_bar_close(
+    session_context = compute_session_context_telemetry(
+        bars,
+        symbol=symbol,
+        timeframe=timeframe,
+        clock_utc=resolved_clock,
+        anchor_override=anchor_override,
+    )
+    resolved_pattern_ids = (
+        pattern_ids if pattern_ids is not None and len(pattern_ids) > 0 else [pattern_id]
+    )
+    setup, provenance = container.setup_engine.evaluate_playbook_bar_close(
         bars=bars,
         clock_utc=resolved_clock,
         symbol=symbol,
         timeframe=timeframe,
-        pattern_id=pattern_id,
+        pattern_ids=resolved_pattern_ids,
         min_rvol=min_rvol,
         unexpected_news_repricing=unexpected_news_repricing,
+        anchor_override=anchor_override,
+        require_session_anchor=require_session_anchor,
+        conflict_policy=conflict_policy,
     )
 
     active_policy = routing_policy_override or container.routing_policy
@@ -516,7 +656,86 @@ def _evaluate_and_persist_bars(
         input_bars=bars,
         alert_dispatched=alert_dispatched,
         alert_preview=alert_preview,
+        session_context=session_context,
     )
+
+
+@router.post("/watchman/session-bars", response_model=SessionBarsResponse)
+def upsert_watchman_session_bars(
+    payload: SessionBarUpsertRequest,
+    container: ContainerDep,
+) -> SessionBarsResponse:
+    """Append or update closed intraday bars in the persistent session buffer."""
+    sess_date = _upsert_session_bars(container, payload.symbol, payload.timeframe, payload.bars)
+    resolved_date, bars = _load_session_bars(
+        container, payload.symbol, payload.timeframe, sess_date
+    )
+    session_context = (
+        compute_session_context_telemetry(
+            bars,
+            symbol=payload.symbol,
+            timeframe=payload.timeframe,
+            clock_utc=bars[-1].timestamp_utc,
+        )
+        if bars
+        else None
+    )
+    return SessionBarsResponse(
+        symbol=payload.symbol,
+        timeframe=payload.timeframe,
+        session_date_et=resolved_date,
+        bars=bars,
+        session_context=session_context,
+    )
+
+
+@router.get("/watchman/session-bars", response_model=SessionBarsResponse)
+def get_watchman_session_bars(
+    container: ContainerDep,
+    symbol: Annotated[FuturesRootSymbol, Query()] = "MNQ",
+    timeframe: Annotated[SetupTimeframe, Query()] = "5m",
+    session_date_et: Annotated[str | None, Query()] = None,
+) -> SessionBarsResponse:
+    """Fetch buffered closed intraday bars and live session context telemetry."""
+    resolved_date, bars = _load_session_bars(container, symbol, timeframe, session_date_et)
+    session_context = (
+        compute_session_context_telemetry(
+            bars,
+            symbol=symbol,
+            timeframe=timeframe,
+            clock_utc=bars[-1].timestamp_utc,
+        )
+        if bars
+        else None
+    )
+    return SessionBarsResponse(
+        symbol=symbol,
+        timeframe=timeframe,
+        session_date_et=resolved_date,
+        bars=bars,
+        session_context=session_context,
+    )
+
+
+@router.delete("/watchman/session-bars")
+def clear_watchman_session_bars(
+    container: ContainerDep,
+    symbol: Annotated[FuturesRootSymbol, Query()] = "MNQ",
+    timeframe: Annotated[SetupTimeframe, Query()] = "5m",
+) -> dict[str, str | int]:
+    """Clear buffered session bars for the specified symbol and timeframe."""
+    with container.session_factory() as session:
+        stmt = delete(SessionBarRow).where(
+            SessionBarRow.symbol == symbol,
+            SessionBarRow.timeframe == timeframe,
+        )
+        result = session.execute(stmt)
+        session.commit()
+    return {
+        "symbol": symbol,
+        "timeframe": timeframe,
+        "deleted": int(result.rowcount or 0),  # type: ignore[attr-defined]
+    }
 
 
 @router.post("/evaluate-close", response_model=EvaluateCloseResponse)
@@ -529,7 +748,11 @@ def evaluate_bar_close(
         bars = payload.bars
         symbol = payload.symbol
     elif payload.fixture_id is not None:
-        bars, fixture_symbol = _load_fixture_bars(payload.fixture_id, payload.slice_len)
+        bars, fixture_symbol = _load_fixture_bars(
+            payload.fixture_id,
+            payload.slice_len,
+            start_idx=payload.start_idx,
+        )
         symbol = fixture_symbol if payload.symbol == "MNQ" else payload.symbol
     else:
         raise HTTPException(
@@ -550,6 +773,12 @@ def evaluate_bar_close(
         account_override=payload.account_state,
         routing_policy_override=payload.routing_policy,
         unexpected_news_repricing=payload.unexpected_news_repricing,
+        pattern_ids=payload.pattern_ids,
+        conflict_policy=payload.conflict_policy,
+        anchor_override=payload.anchor_override,
+        require_session_anchor=payload.require_session_anchor,
+        use_session_buffer=payload.use_session_buffer,
+        persist_to_session_buffer=payload.persist_to_session_buffer,
     )
 
 

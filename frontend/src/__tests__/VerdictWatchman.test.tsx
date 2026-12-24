@@ -339,5 +339,68 @@ describe("VerdictWatchman App (Slice 1)", () => {
       vi.useRealTimers();
     }
   });
+
+  it("arms JJ Simon Full Session Playbook across Opening Drive (50/76) and Fair Price Reversion (25/38) with Session Context Strip", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    const quickBtn = document.getElementById("btn-quick-jjsimon-playbook") as HTMLButtonElement;
+    expect(quickBtn).toHaveTextContent("JJ Simon Playbook: OFF");
+    await user.click(quickBtn);
+    expect(quickBtn).toHaveTextContent("JJ Simon Playbook: ON");
+    expect(document.getElementById("live-scope-subtitle")?.textContent).toContain(
+      "Playbook: JJ Simon Full Session (2 armed)"
+    );
+
+    // Early session Opening Drive (50/76)
+    await user.click(document.getElementById("btn-eval-opening-drive") as HTMLButtonElement);
+    await waitFor(() => {
+      expect(document.getElementById("card-state-verdict")).not.toBeNull();
+    });
+    expect(document.getElementById("verdict-atm-hint")).toHaveTextContent("ATM 50/76");
+    expect(document.getElementById("session-anchor-badge")).toHaveTextContent(
+      "09:30 Open Anchored"
+    );
+    expect(document.getElementById("session-context-strip")?.textContent).toContain("21431.00");
+
+    // Back to watch -> Fair Price Reversion (25/38) fires automatically without changing pattern dropdown
+    await user.click(document.getElementById("btn-back-to-watch") as HTMLButtonElement);
+    await user.click(document.getElementById("btn-eval-fair-price-rev") as HTMLButtonElement);
+    await waitFor(() => {
+      expect(document.getElementById("card-state-verdict")).not.toBeNull();
+    });
+    expect(document.getElementById("verdict-headline")?.textContent).toMatch(/Sell \d+ MNQ/);
+    expect(document.getElementById("verdict-atm-hint")).toHaveTextContent("ATM 25/38");
+    expect(document.getElementById("session-context-strip")?.textContent).toContain("21430.00");
+  });
+
+  it("blocks late-start 09:45 ET evaluation until manual SessionAnchorOverride restores the Fair Price anchor", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(document.getElementById("btn-sim-late-start") as HTMLButtonElement);
+    await waitFor(() => {
+      expect(document.getElementById("session-anchor-badge")).toHaveTextContent(
+        "Anchor Missing (Late Start)"
+      );
+    });
+    expect(document.getElementById("card-state-verdict")).toBeNull();
+    expect(document.getElementById("live-last-heartbeat")?.textContent).toContain(
+      "SESSION_ANCHOR_MISSING"
+    );
+
+    // Fill 09:30 chart values and apply override -> Fair Price Short verdict appears
+    await user.click(document.getElementById("btn-prefill-morning-anchors") as HTMLButtonElement);
+    await user.click(document.getElementById("btn-apply-anchor-override") as HTMLButtonElement);
+
+    await waitFor(() => {
+      expect(document.getElementById("session-anchor-badge")).toHaveTextContent(
+        "Override Anchored"
+      );
+      expect(document.getElementById("card-state-verdict")).not.toBeNull();
+    });
+    expect(document.getElementById("verdict-headline")?.textContent).toMatch(/Sell \d+ MNQ/);
+    expect(document.getElementById("verdict-atm-hint")).toHaveTextContent("ATM 25/38");
+  });
 });
 

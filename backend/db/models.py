@@ -135,3 +135,16 @@ class TradeOutcomeRow(Base):
     pattern_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
     status: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
     payload_json: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class SessionBarRow(Base):
+    """Persisted closed OHLCV bar buffered by CME trading session date in ET."""
+
+    __tablename__ = "session_bars"
+
+    bar_key: Mapped[str] = mapped_column(String(160), primary_key=True)
+    symbol: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
+    timeframe: Mapped[str] = mapped_column(String(16), index=True, nullable=False)
+    session_date_et: Mapped[str] = mapped_column(String(16), index=True, nullable=False)
+    timestamp_utc: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False)

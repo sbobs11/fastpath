@@ -14,6 +14,7 @@ from backend.core.schemas import (
     AssetClass,
     CapabilitiesManifest,
     MarketContextPayload,
+    SessionAnchorOverride,
     SignalDirection,
 )
 
@@ -368,3 +369,44 @@ class TradingViewWebhookAdapter(ChartingAdapter):
             chart_snapshot_url=chart_snapshot_url,
             metadata=metadata,
         )
+
+
+def extract_anchor_override_from_context(
+    context: MarketContextPayload,
+) -> SessionAnchorOverride | None:
+    """Build a SessionAnchorOverride from TradingView webhook ORB/metadata fields if present."""
+    meta = context.metadata
+    raw_fp = meta.get("fair_price_anchor")
+    if raw_fp is None:
+        raw_fp = meta.get("session_open_price")
+    fair_price_anchor: float | None = None
+    if isinstance(raw_fp, (int, float)) and not isinstance(raw_fp, bool) and raw_fp > 0.0:
+        fair_price_anchor = float(raw_fp)
+
+    raw_range = meta.get("opening_candle_range_pts")
+    open_range_pts: float | None = None
+    if (
+        isinstance(raw_range, (int, float))
+        and not isinstance(raw_range, bool)
+        and raw_range >= 0.0
+    ):
+        open_range_pts = float(raw_range)
+
+    orb_high = context.orb_high
+    orb_low = context.orb_low
+    if (
+        fair_price_anchor is None
+        and open_range_pts is None
+        and orb_high is None
+        and orb_low is None
+    ):
+        return None
+    if orb_high is not None and orb_low is not None and orb_low > orb_high:
+        orb_high = None
+        orb_low = None
+    return SessionAnchorOverride(
+        fair_price_anchor=fair_price_anchor,
+        opening_candle_range_pts=open_range_pts,
+        orb_15m_high=orb_high,
+        orb_15m_low=orb_low,
+    )

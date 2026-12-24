@@ -118,6 +118,19 @@ CREATE INDEX IF NOT EXISTS ix_trade_outcomes_proof_id ON trade_outcomes (proof_i
 CREATE INDEX IF NOT EXISTS ix_trade_outcomes_pattern_id ON trade_outcomes (pattern_id);
 CREATE INDEX IF NOT EXISTS ix_trade_outcomes_status ON trade_outcomes (status);
 
+CREATE TABLE IF NOT EXISTS session_bars (
+    bar_key         VARCHAR(160) PRIMARY KEY,
+    symbol          VARCHAR(32) NOT NULL,
+    timeframe       VARCHAR(16) NOT NULL,
+    session_date_et VARCHAR(16) NOT NULL,
+    timestamp_utc   TIMESTAMPTZ NOT NULL,
+    payload_json    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_session_bars_symbol ON session_bars (symbol);
+CREATE INDEX IF NOT EXISTS ix_session_bars_timeframe ON session_bars (timeframe);
+CREATE INDEX IF NOT EXISTS ix_session_bars_session_date_et ON session_bars (session_date_et);
+CREATE INDEX IF NOT EXISTS ix_session_bars_timestamp_utc ON session_bars (timestamp_utc);
+
 -- Optional Row Level Security (enable when adding Supabase Auth in Phase 2):
 -- ALTER TABLE accounts ENABLE ROW LEVEL SECURITY;
 -- ALTER TABLE trade_outcomes ENABLE ROW LEVEL SECURITY;

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal
 from zoneinfo import ZoneInfo
 
@@ -14,6 +15,9 @@ from backend.core.schemas import (
     MarketRegimeTag,
     MultiTimeframeContext,
     OHLCVBar,
+    SessionAnchorOverride,
+    SessionAnchorStatus,
+    SessionContextTelemetry,
     SetupGrade,
     SetupTimeframe,
     SignalDirection,
@@ -86,9 +90,59 @@ def _orb_bar_count(timeframe: SetupTimeframe) -> int:
     return max(1, 15 // minutes)
 
 
+_SESSION_BOUNDARIES_ET_EARLY: frozenset[tuple[int, int]] = frozenset(
+    {(9, 30), (8, 30), (18, 0), (20, 0)}
+)
+
+
+def _has_any_override_field(anchor_override: SessionAnchorOverride | None) -> bool:
+    if anchor_override is None:
+        return False
+    return any(
+        val is not None
+        for val in (
+            anchor_override.fair_price_anchor,
+            anchor_override.opening_candle_range_pts,
+            anchor_override.volatility_bracket_tier,
+            anchor_override.orb_15m_high,
+            anchor_override.orb_15m_low,
+        )
+    )
+
+
+def has_session_open_bar(bars: Sequence[OHLCVBar]) -> bool:
+    """Return True when bars include a recognized ET session-open boundary bar."""
+    for bar in bars:
+        et_dt = bar.timestamp_utc.astimezone(_ET_ZONE)
+        if (et_dt.hour, et_dt.minute) in _SESSION_BOUNDARIES_ET_EARLY:
+            return True
+    return False
+
+
+def _resolve_anchor_status(
+    bars: Sequence[OHLCVBar],
+    anchor_override: SessionAnchorOverride | None,
+) -> SessionAnchorStatus:
+    if _has_any_override_field(anchor_override):
+        return "ANCHORED_FROM_OVERRIDE"
+    if has_session_open_bar(bars):
+        return "ANCHORED_FROM_BARS"
+    return "SESSION_ANCHOR_MISSING"
+
+
+def _missing_anchor_message(bars: Sequence[OHLCVBar]) -> str:
+    first_et = bars[0].timestamp_utc.astimezone(_ET_ZONE).strftime("%H:%M") if bars else "??:??"
+    return (
+        f"SESSION_ANCHOR_MISSING: First bar starts at {first_et} ET without 09:30 ET open "
+        "— backfill bars or supply SessionAnchorOverride."
+    )
+
+
 def compute_htf_context(
     bars: Sequence[OHLCVBar],
     timeframe: SetupTimeframe,
+    *,
+    anchor_override: SessionAnchorOverride | None = None,
 ) -> MultiTimeframeContext:
     """Roll up 15m ORB and simple 15m/1h directional structure from intraday bars."""
     if not bars:
@@ -98,6 +152,14 @@ def compute_htf_context(
     orb_window = bars[:orb_count]
     orb_high = max(bar.high for bar in orb_window)
     orb_low = min(bar.low for bar in orb_window)
+    if anchor_override is not None:
+        if anchor_override.orb_15m_high is not None:
+            orb_high = anchor_override.orb_15m_high
+        if anchor_override.orb_15m_low is not None:
+            orb_low = anchor_override.orb_15m_low
+        if orb_low > orb_high:
+            orb_low = min(bar.low for bar in orb_window)
+            orb_high = max(bar.high for bar in orb_window)
     orb_mid = (orb_high + orb_low) / 2.0
 
     last_close = bars[-1].close
@@ -119,6 +181,7 @@ def compute_htf_context(
 
     session_high = max(bar.high for bar in bars)
     session_low = min(bar.low for bar in bars)
+    anchor_status = _resolve_anchor_status(bars, anchor_override)
     return MultiTimeframeContext(
         orb_15m_high=round(orb_high, 4),
         orb_15m_low=round(orb_low, 4),
@@ -128,6 +191,7 @@ def compute_htf_context(
         nearest_1h_support=round(session_low, 4),
         prior_day_high=None,
         prior_day_low=None,
+        anchor_status=anchor_status,
     )
 
 
@@ -162,13 +226,38 @@ def detect_orb_15m(
     symbol: FuturesRootSymbol,
     timeframe: SetupTimeframe = "5m",
     min_rvol: float = 1.3,
+    anchor_override: SessionAnchorOverride | None = None,
+    require_session_anchor: bool = False,
 ) -> ORBDetectionResult:
     """Evaluate closed intraday bars for a classic 15m Opening Range Breakout."""
     spec = DEFAULT_FUTURES_CONTRACTS[symbol]
     orb_count = _orb_bar_count(timeframe)
-    htf_context = compute_htf_context(bars, timeframe)
+    htf_context = compute_htf_context(bars, timeframe, anchor_override=anchor_override)
+    has_orb_override = (
+        anchor_override is not None
+        and anchor_override.orb_15m_high is not None
+        and anchor_override.orb_15m_low is not None
+    )
 
-    if len(bars) < orb_count + 1:
+    if (
+        require_session_anchor
+        and htf_context.anchor_status == "SESSION_ANCHOR_MISSING"
+        and not has_orb_override
+    ):
+        last_close = bars[-1].close if bars else 1.0
+        return _stand_aside_result(
+            orb_high=htf_context.orb_15m_high or last_close,
+            orb_low=htf_context.orb_15m_low or last_close,
+            vwap=compute_session_vwap(bars),
+            rvol=compute_rvol(bars),
+            atr=compute_atr(bars),
+            close_price=last_close,
+            reason=_missing_anchor_message(bars),
+            htf_context=htf_context,
+            risk_note="Session-open bars are missing; backfill or enter 15m ORB override.",
+        )
+
+    if not has_orb_override and len(bars) < orb_count + 1:
         last_close = bars[-1].close if bars else 1.0
         return ORBDetectionResult(
             detected=False,
@@ -192,9 +281,18 @@ def detect_orb_15m(
             bear_risks=["Waiting for 15m opening range to finish forming."],
         )
 
-    orb_window = bars[:orb_count]
-    orb_high = round_to_tick(max(bar.high for bar in orb_window), spec.tick_size)
-    orb_low = round_to_tick(min(bar.low for bar in orb_window), spec.tick_size)
+    if (
+        has_orb_override
+        and anchor_override is not None
+        and anchor_override.orb_15m_high is not None
+        and anchor_override.orb_15m_low is not None
+    ):
+        orb_high = round_to_tick(anchor_override.orb_15m_high, spec.tick_size)
+        orb_low = round_to_tick(anchor_override.orb_15m_low, spec.tick_size)
+    else:
+        orb_window = bars[:orb_count]
+        orb_high = round_to_tick(max(bar.high for bar in orb_window), spec.tick_size)
+        orb_low = round_to_tick(min(bar.low for bar in orb_window), spec.tick_size)
     orb_mid = round_to_tick((orb_high + orb_low) / 2.0, spec.tick_size)
 
     vwap = compute_session_vwap(bars)
@@ -498,10 +596,13 @@ def detect_vwap_reclaim(
     symbol: FuturesRootSymbol,
     timeframe: SetupTimeframe = "5m",
     min_rvol: float = 1.2,
+    anchor_override: SessionAnchorOverride | None = None,
+    require_session_anchor: bool = False,
 ) -> ORBDetectionResult:
     """Detect a VWAP reclaim (long) or rejection breakdown (short) on closed intraday bars."""
+    del require_session_anchor
     spec = DEFAULT_FUTURES_CONTRACTS[symbol]
-    htf_context = compute_htf_context(bars, timeframe)
+    htf_context = compute_htf_context(bars, timeframe, anchor_override=anchor_override)
     orb_high = htf_context.orb_15m_high or (bars[-1].close if bars else 1.0)
     orb_low = htf_context.orb_15m_low or (bars[-1].close if bars else 1.0)
     vwap = compute_session_vwap(bars)
@@ -664,10 +765,13 @@ def detect_bull_flag(
     symbol: FuturesRootSymbol,
     timeframe: SetupTimeframe = "5m",
     min_rvol: float = 1.2,
+    anchor_override: SessionAnchorOverride | None = None,
+    require_session_anchor: bool = False,
 ) -> ORBDetectionResult:
     """Detect an above-VWAP bull flag continuation breakout on closed intraday bars."""
+    del require_session_anchor
     spec = DEFAULT_FUTURES_CONTRACTS[symbol]
-    htf_context = compute_htf_context(bars, timeframe)
+    htf_context = compute_htf_context(bars, timeframe, anchor_override=anchor_override)
     orb_high = htf_context.orb_15m_high or (bars[-1].close if bars else 1.0)
     orb_low = htf_context.orb_15m_low or (bars[-1].close if bars else 1.0)
     vwap = compute_session_vwap(bars)
@@ -987,16 +1091,54 @@ def resolve_volatility_bracket(
     return 6.25, 9.5, "standard_25_38"
 
 
+def resolve_anchor_and_bracket(
+    bars: Sequence[OHLCVBar],
+    *,
+    symbol: FuturesRootSymbol,
+    tick_size: float,
+    anchor_override: SessionAnchorOverride | None = None,
+) -> tuple[int, float, float, float, float, VolatilityBracketTier, SessionAnchorStatus]:
+    """Resolve session open index, anchor, open range, bracket pts/tier, and anchor status."""
+    status = _resolve_anchor_status(bars, anchor_override)
+    session_idx, bar_anchor = resolve_session_anchor(bars, tick_size)
+    open_bar = bars[session_idx] if bars else None
+    bar_open_range = round(open_bar.high - open_bar.low, 4) if open_bar is not None else 0.0
+
+    initial_anchor = (
+        round_to_tick(anchor_override.fair_price_anchor, tick_size)
+        if anchor_override is not None and anchor_override.fair_price_anchor is not None
+        else bar_anchor
+    )
+    open_range = (
+        round(anchor_override.opening_candle_range_pts, 4)
+        if anchor_override is not None and anchor_override.opening_candle_range_pts is not None
+        else bar_open_range
+    )
+
+    if anchor_override is not None and anchor_override.volatility_bracket_tier is not None:
+        tier = anchor_override.volatility_bracket_tier
+        if symbol in {"MNQ", "NQ"}:
+            stop_pts, target_pts = (50.0, 76.0) if tier == "expanded_50_76" else (25.0, 38.0)
+        else:
+            stop_pts, target_pts = (12.5, 19.0) if tier == "expanded_50_76" else (6.25, 9.5)
+    else:
+        stop_pts, target_pts, tier = resolve_volatility_bracket(open_range, symbol)
+
+    return session_idx, initial_anchor, open_range, stop_pts, target_pts, tier, status
+
+
 def detect_opening_drive_bos(
     bars: Sequence[OHLCVBar],
     *,
     symbol: FuturesRootSymbol,
     timeframe: SetupTimeframe = "5m",
     min_rvol: float = 1.1,
+    anchor_override: SessionAnchorOverride | None = None,
+    require_session_anchor: bool = False,
 ) -> ORBDetectionResult:
     """Detect an opening-drive continuation within 15m of session open with 25/38 or 50/76."""
     spec = DEFAULT_FUTURES_CONTRACTS[symbol]
-    base_htf = compute_htf_context(bars, timeframe)
+    base_htf = compute_htf_context(bars, timeframe, anchor_override=anchor_override)
     orb_high = base_htf.orb_15m_high or (bars[-1].close if bars else 1.0)
     orb_low = base_htf.orb_15m_low or (bars[-1].close if bars else 1.0)
     vwap = compute_session_vwap(bars)
@@ -1017,19 +1159,45 @@ def detect_opening_drive_bos(
             risk_note="Waiting for opening candle and confirmation bar.",
         )
 
-    session_idx, anchor = resolve_session_anchor(bars, spec.tick_size)
+    (
+        session_idx,
+        anchor,
+        open_range,
+        stop_pts,
+        target_pts,
+        tier,
+        anchor_status,
+    ) = resolve_anchor_and_bracket(
+        bars,
+        symbol=symbol,
+        tick_size=spec.tick_size,
+        anchor_override=anchor_override,
+    )
     open_bar = bars[session_idx]
     last = bars[-1]
-    open_range = round(open_bar.high - open_bar.low, 4)
     open_body = abs(open_bar.close - open_bar.open)
-    stop_pts, target_pts, tier = resolve_volatility_bracket(open_range, symbol)
     htf_context = base_htf.model_copy(
         update={
+            "anchor_status": anchor_status,
+            "initial_open_anchor": anchor,
             "fair_price_anchor": anchor,
             "opening_candle_range_pts": open_range,
             "volatility_bracket_tier": tier,
         }
     )
+
+    if require_session_anchor and anchor_status == "SESSION_ANCHOR_MISSING":
+        return _stand_aside_result(
+            orb_high=orb_high,
+            orb_low=orb_low,
+            vwap=vwap,
+            rvol=rvol,
+            atr=atr,
+            close_price=last.close,
+            reason=_missing_anchor_message(bars),
+            htf_context=htf_context,
+            risk_note="Opening-drive detection requires the 09:30 ET session-open candle.",
+        )
 
     elapsed_sec = (last.timestamp_utc - open_bar.timestamp_utc).total_seconds()
     if elapsed_sec > 15 * 60:
@@ -1185,10 +1353,12 @@ def detect_fair_price_reversion(
     symbol: FuturesRootSymbol,
     timeframe: SetupTimeframe = "5m",
     min_rvol: float = 1.0,
+    anchor_override: SessionAnchorOverride | None = None,
+    require_session_anchor: bool = False,
 ) -> ORBDetectionResult:
     """Detect Fair Price mean-reversion back to session open anchor via displacement/BOS."""
     spec = DEFAULT_FUTURES_CONTRACTS[symbol]
-    base_htf = compute_htf_context(bars, timeframe)
+    base_htf = compute_htf_context(bars, timeframe, anchor_override=anchor_override)
     orb_high = base_htf.orb_15m_high or (bars[-1].close if bars else 1.0)
     orb_low = base_htf.orb_15m_low or (bars[-1].close if bars else 1.0)
     vwap = compute_session_vwap(bars)
@@ -1209,17 +1379,57 @@ def detect_fair_price_reversion(
             risk_note="Waiting for unfair extension and swing pivot structure.",
         )
 
-    session_idx, initial_anchor = resolve_session_anchor(bars, spec.tick_size)
-    open_bar = bars[session_idx]
+    (
+        session_idx,
+        initial_anchor,
+        open_range,
+        stop_pts,
+        target_pts,
+        tier,
+        anchor_status,
+    ) = resolve_anchor_and_bracket(
+        bars,
+        symbol=symbol,
+        tick_size=spec.tick_size,
+        anchor_override=anchor_override,
+    )
     last = bars[-1]
-    open_range = round(open_bar.high - open_bar.low, 4)
-    stop_pts, target_pts, tier = resolve_volatility_bracket(open_range, symbol)
     min_ext = 15.0 if symbol in {"MNQ", "NQ"} else 4.0
     min_room = 10.0 if symbol in {"MNQ", "NQ"} else 2.75
 
+    if require_session_anchor and anchor_status == "SESSION_ANCHOR_MISSING":
+        missing_htf = base_htf.model_copy(
+            update={
+                "anchor_status": "SESSION_ANCHOR_MISSING",
+                "initial_open_anchor": None,
+                "fair_price_anchor": None,
+                "opening_candle_range_pts": None,
+                "volatility_bracket_tier": None,
+            }
+        )
+        return _stand_aside_result(
+            orb_high=orb_high,
+            orb_low=orb_low,
+            vwap=vwap,
+            rvol=rvol,
+            atr=atr,
+            close_price=last.close,
+            reason=_missing_anchor_message(bars),
+            htf_context=missing_htf,
+            risk_note=(
+                "Fair Price reversion requires the 09:30 ET open bar or a manual "
+                "SessionAnchorOverride."
+            ),
+        )
+
+    box_start_idx = (
+        -1
+        if anchor_status == "ANCHORED_FROM_OVERRIDE" and not has_session_open_bar(bars)
+        else session_idx
+    )
     anchor, relocated, box_high, box_low = detect_consolidation_fair_price(
         bars,
-        session_open_idx=session_idx,
+        session_open_idx=box_start_idx,
         initial_anchor=initial_anchor,
         atr=atr,
         tick_size=spec.tick_size,
@@ -1228,6 +1438,8 @@ def detect_fair_price_reversion(
     efficiency = compute_extension_efficiency(bars, session_idx)
     htf_context = base_htf.model_copy(
         update={
+            "anchor_status": anchor_status,
+            "initial_open_anchor": initial_anchor,
             "fair_price_anchor": anchor,
             "opening_candle_range_pts": open_range,
             "volatility_bracket_tier": tier,
@@ -1444,18 +1656,150 @@ def detect_pattern(
     timeframe: SetupTimeframe = "5m",
     pattern_id: ClassicPatternId = "orb_15m",
     min_rvol: float = 1.3,
+    anchor_override: SessionAnchorOverride | None = None,
+    require_session_anchor: bool = False,
 ) -> ORBDetectionResult:
     """Dispatch deterministic Stage 0 setup detection across supported classic patterns."""
     if pattern_id == "orb_15m":
-        return detect_orb_15m(bars, symbol=symbol, timeframe=timeframe, min_rvol=min_rvol)
+        return detect_orb_15m(
+            bars,
+            symbol=symbol,
+            timeframe=timeframe,
+            min_rvol=min_rvol,
+            anchor_override=anchor_override,
+            require_session_anchor=require_session_anchor,
+        )
     if pattern_id == "vwap_reclaim":
-        return detect_vwap_reclaim(bars, symbol=symbol, timeframe=timeframe, min_rvol=min_rvol)
+        return detect_vwap_reclaim(
+            bars,
+            symbol=symbol,
+            timeframe=timeframe,
+            min_rvol=min_rvol,
+            anchor_override=anchor_override,
+            require_session_anchor=require_session_anchor,
+        )
     if pattern_id == "bull_flag":
-        return detect_bull_flag(bars, symbol=symbol, timeframe=timeframe, min_rvol=min_rvol)
+        return detect_bull_flag(
+            bars,
+            symbol=symbol,
+            timeframe=timeframe,
+            min_rvol=min_rvol,
+            anchor_override=anchor_override,
+            require_session_anchor=require_session_anchor,
+        )
     if pattern_id == "opening_drive_bos":
-        return detect_opening_drive_bos(bars, symbol=symbol, timeframe=timeframe, min_rvol=min_rvol)
+        return detect_opening_drive_bos(
+            bars,
+            symbol=symbol,
+            timeframe=timeframe,
+            min_rvol=min_rvol,
+            anchor_override=anchor_override,
+            require_session_anchor=require_session_anchor,
+        )
     if pattern_id == "fair_price_reversion":
         return detect_fair_price_reversion(
-            bars, symbol=symbol, timeframe=timeframe, min_rvol=min_rvol
+            bars,
+            symbol=symbol,
+            timeframe=timeframe,
+            min_rvol=min_rvol,
+            anchor_override=anchor_override,
+            require_session_anchor=require_session_anchor,
         )
     raise ValueError(f"Unsupported pattern_id '{pattern_id}'.")
+
+
+def compute_session_context_telemetry(
+    bars: Sequence[OHLCVBar],
+    *,
+    symbol: FuturesRootSymbol,
+    timeframe: SetupTimeframe = "5m",
+    clock_utc: datetime | None = None,
+    anchor_override: SessionAnchorOverride | None = None,
+) -> SessionContextTelemetry:
+    """Compute always-on per-bar session telemetry (VWAP, RVOL, ORB, Fair Price, bracket tier)."""
+    spec = DEFAULT_FUTURES_CONTRACTS[symbol]
+    base_htf = compute_htf_context(bars, timeframe, anchor_override=anchor_override)
+    vwap = compute_session_vwap(bars)
+    rvol = compute_rvol(bars)
+    atr = compute_atr(bars)
+    last_close = bars[-1].close if bars else 1.0
+    evaluated_at = clock_utc or (bars[-1].timestamp_utc if bars else datetime.now(_ET_ZONE))
+
+    (
+        session_idx,
+        initial_anchor,
+        open_range,
+        _stop_pts,
+        _target_pts,
+        tier,
+        anchor_status,
+    ) = resolve_anchor_and_bracket(
+        bars,
+        symbol=symbol,
+        tick_size=spec.tick_size,
+        anchor_override=anchor_override,
+    )
+    min_ext = 15.0 if symbol in {"MNQ", "NQ"} else 4.0
+
+    if anchor_status == "SESSION_ANCHOR_MISSING":
+        return SessionContextTelemetry(
+            symbol=symbol,
+            timeframe=timeframe,
+            evaluated_at_utc=evaluated_at,
+            bar_count=len(bars),
+            last_close=round(last_close, 4),
+            session_vwap=vwap,
+            rvol=rvol,
+            atr_14=atr,
+            anchor_status="SESSION_ANCHOR_MISSING",
+            initial_open_anchor=None,
+            fair_price_anchor=None,
+            fair_price_relocated=False,
+            consolidation_box_high=None,
+            consolidation_box_low=None,
+            opening_candle_range_pts=None,
+            volatility_bracket_tier=None,
+            orb_15m_high=base_htf.orb_15m_high,
+            orb_15m_low=base_htf.orb_15m_low,
+            extension_efficiency=compute_extension_efficiency(bars, 0) if bars else None,
+            trend_15m=base_htf.trend_15m,
+            trend_1h=base_htf.trend_1h,
+        )
+
+    box_start_idx = (
+        -1
+        if anchor_status == "ANCHORED_FROM_OVERRIDE" and not has_session_open_bar(bars)
+        else session_idx
+    )
+    anchor, relocated, box_high, box_low = detect_consolidation_fair_price(
+        bars,
+        session_open_idx=box_start_idx,
+        initial_anchor=initial_anchor,
+        atr=atr,
+        tick_size=spec.tick_size,
+        min_displacement_pts=min_ext,
+    )
+    efficiency = compute_extension_efficiency(bars, session_idx) if bars else None
+    return SessionContextTelemetry(
+        symbol=symbol,
+        timeframe=timeframe,
+        evaluated_at_utc=evaluated_at,
+        bar_count=len(bars),
+        last_close=round(last_close, 4),
+        session_vwap=vwap,
+        rvol=rvol,
+        atr_14=atr,
+        anchor_status=anchor_status,
+        initial_open_anchor=initial_anchor,
+        fair_price_anchor=anchor,
+        fair_price_relocated=relocated,
+        consolidation_box_high=box_high,
+        consolidation_box_low=box_low,
+        opening_candle_range_pts=open_range,
+        volatility_bracket_tier=tier,
+        orb_15m_high=base_htf.orb_15m_high,
+        orb_15m_low=base_htf.orb_15m_low,
+        extension_efficiency=efficiency,
+        trend_15m=base_htf.trend_15m,
+        trend_1h=base_htf.trend_1h,
+    )

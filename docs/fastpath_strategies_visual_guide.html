@@ -8,41 +8,41 @@
   <style>
     :root {
       --background: #080d17;
-      --card: #0c121e;
-      --content: #111827;
-      --secondary: #1e293b;
-      --secondary-foreground: #e2e8f0;
       --border: #1e293b;
+      --card: #0c121e;
       --card-border: #1e293b;
+      --chart-1: #60a5fa;
+      --chart-2: #38bdf8;
+      --chart-5: #c084fc;
+      --content: #111827;
+      --error: #f43f5e;
       --foreground: #f8fafc;
       --muted-foreground: #94a3b8;
       --primary: #3b82f6;
       --primary-foreground: #ffffff;
+      --secondary: #1e293b;
+      --secondary-foreground: #e2e8f0;
       --success: #10b981;
       --warning: #f59e0b;
-      --error: #f43f5e;
-      --chart-1: #60a5fa;
-      --chart-2: #38bdf8;
-      --chart-5: #c084fc;
     }
     :root[data-theme="light"] {
       --background: #f8fafc;
-      --card: #ffffff;
-      --content: #f1f5f9;
-      --secondary: #e2e8f0;
-      --secondary-foreground: #1e293b;
       --border: #cbd5e1;
+      --card: #ffffff;
       --card-border: #e2e8f0;
+      --chart-1: #2563eb;
+      --chart-2: #0284c7;
+      --chart-5: #9333ea;
+      --content: #f1f5f9;
+      --error: #e11d48;
       --foreground: #0f172a;
       --muted-foreground: #475569;
       --primary: #2563eb;
       --primary-foreground: #ffffff;
+      --secondary: #e2e8f0;
+      --secondary-foreground: #1e293b;
       --success: #059669;
       --warning: #d97706;
-      --error: #e11d48;
-      --chart-1: #2563eb;
-      --chart-2: #0284c7;
-      --chart-5: #9333ea;
     }
     * { box-sizing: border-box; }
     .tab-pill {
@@ -94,6 +94,7 @@
           <div class="flex flex-wrap items-center gap-2 text-xs font-medium">
             <span class="px-2.5 py-0.5 rounded-full badge-accent">FastPath · Rockson Probabilities</span>
             <span class="px-2.5 py-0.5 rounded-full badge-success">HITL Locked · Non-Executing Drafts Only</span>
+            <span class="px-2.5 py-0.5 rounded-full badge-warning">Slice 5 · Playbooks &amp; Session Anchors</span>
             <span class="px-2.5 py-0.5 rounded-full badge-muted">MNQ 5m Golden Fixtures</span>
             <button id="theme-toggle" type="button" class="px-2.5 py-0.5 rounded-full badge-muted cursor-pointer font-semibold hover:opacity-85 transition-opacity" aria-label="Toggle light or dark theme">Light Mode</button>
           </div>
@@ -106,14 +107,15 @@
             <strong class="text-[var(--foreground)]">Session VWAP</strong> mechanics,
             <strong class="text-[var(--foreground)]">15m ORB</strong> boxes,
             <strong class="text-[var(--foreground)]">Fair Price Anchors</strong>,
-            <strong class="text-[var(--foreground)]">Displacement / BOS</strong> triggers,
+            <strong class="text-[var(--foreground)]">Multi-Strategy Playbooks</strong>,
+            <strong class="text-[var(--foreground)]">09:45 / 10:00 ET Late-Start Anchoring</strong>,
             and <strong class="text-[var(--foreground)]">55% Wick-Trap</strong> vetoes computed from the actual repository test fixtures.
           </p>
         </div>
         <div class="grid grid-cols-3 gap-2.5 shrink-0 text-center">
           <div class="bg-[var(--content)] border border-[var(--card-border)] rounded-xl px-3 py-2.5">
             <div class="text-xl font-bold tabular-nums text-[var(--foreground)]">3</div>
-            <div class="text-xs text-[var(--muted-foreground)]">YAML Presets</div>
+            <div class="text-xs text-[var(--muted-foreground)]">Playbook Presets</div>
           </div>
           <div class="bg-[var(--content)] border border-[var(--card-border)] rounded-xl px-3 py-2.5">
             <div class="text-xl font-bold tabular-nums text-[var(--foreground)]">5</div>
@@ -121,7 +123,7 @@
           </div>
           <div class="bg-[var(--content)] border border-[var(--card-border)] rounded-xl px-3 py-2.5">
             <div class="text-xl font-bold tabular-nums text-[var(--foreground)]">3</div>
-            <div class="text-xs text-[var(--muted-foreground)]">Pipeline Stages</div>
+            <div class="text-xs text-[var(--muted-foreground)]">Anchor Tiers</div>
           </div>
         </div>
       </div>
@@ -286,10 +288,214 @@
       </div>
     </section>
 
-    <!-- Section 2: Master Strategy & Indicator Comparison Matrix -->
+    <!-- Section 2: Multi-Strategy Session Playbooks, Intraday Handoff Timeline & Late-Start Anchoring -->
+    <section class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 sm:p-6 space-y-5">
+      <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+        <div>
+          <h2 class="text-lg font-bold text-[var(--foreground)]">2. Multi-Strategy Session Playbooks &amp; Late-Start Anchoring</h2>
+          <p class="text-xs text-[var(--muted-foreground)]">
+            Implemented in <span class="font-mono">evaluate_playbook_bar_close()</span> (<span class="font-mono">backend/core/setup_engine.py</span>) and <span class="font-mono">compute_session_context_telemetry()</span> (<span class="font-mono">backend/core/patterns.py</span>) — track multiple detectors across one live session while keeping the opening-bell anchors alive even if you log in at 09:45 or 10:00 ET.
+          </p>
+        </div>
+        <span class="px-2.5 py-1 rounded-full badge-success text-xs font-semibold shrink-0">Slice 5 Live</span>
+      </div>
+
+      <!-- Playbook Presets Visual Strip -->
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+        <div class="bg-[var(--content)] border border-[var(--chart-1)] rounded-xl p-3.5 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-bold text-sm text-[var(--foreground)]">JJ Simon Full Session</span>
+            <span class="px-2 py-0.5 rounded badge-accent font-mono">jjsimon_full_session</span>
+          </div>
+          <div class="flex flex-wrap gap-1.5 font-mono">
+            <span class="px-2 py-0.5 rounded bg-[var(--secondary)] border border-[var(--border)] text-[var(--foreground)]">opening_drive_bos</span>
+            <span class="px-2 py-0.5 rounded bg-[var(--secondary)] border border-[var(--border)] text-[var(--foreground)]">fair_price_reversion</span>
+          </div>
+          <p class="text-[var(--muted-foreground)] leading-relaxed">
+            Seamless intraday handoff: captures the explosive opening-drive BOS off the 09:30 ET bell, then automatically listens for Fair Price Reversion and dynamic balance-box relocations later in the morning without manual preset swapping.
+          </p>
+        </div>
+
+        <div class="bg-[var(--content)] border border-[var(--card-border)] rounded-xl p-3.5 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-bold text-sm text-[var(--foreground)]">Classic Momentum</span>
+            <span class="px-2 py-0.5 rounded badge-muted font-mono">classic_momentum</span>
+          </div>
+          <div class="flex flex-wrap gap-1.5 font-mono">
+            <span class="px-2 py-0.5 rounded bg-[var(--secondary)] border border-[var(--border)] text-[var(--foreground)]">orb_15m</span>
+            <span class="px-2 py-0.5 rounded bg-[var(--secondary)] border border-[var(--border)] text-[var(--foreground)]">vwap_reclaim</span>
+            <span class="px-2 py-0.5 rounded bg-[var(--secondary)] border border-[var(--border)] text-[var(--foreground)]">bull_flag</span>
+          </div>
+          <p class="text-[var(--muted-foreground)] leading-relaxed">
+            Tracks breakout expansion above the 15m ORB, pullback reclaims at Session VWAP, and tight continuation flags together. Same-direction hits boost calibrated confidence instead of spawning duplicate trade cards.
+          </p>
+        </div>
+
+        <div class="bg-[var(--content)] border border-[var(--card-border)] rounded-xl p-3.5 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-bold text-sm text-[var(--foreground)]">All 5 Detectors</span>
+            <span class="px-2 py-0.5 rounded badge-muted font-mono">all_patterns</span>
+          </div>
+          <div class="flex flex-wrap gap-1.5 font-mono">
+            <span class="px-2 py-0.5 rounded bg-[var(--secondary)] border border-[var(--border)] text-[var(--foreground)]">orb_15m</span>
+            <span class="px-2 py-0.5 rounded bg-[var(--secondary)] border border-[var(--border)] text-[var(--foreground)]">opening_drive_bos</span>
+            <span class="px-2 py-0.5 rounded bg-[var(--secondary)] border border-[var(--border)] text-[var(--foreground)]">vwap_reclaim</span>
+            <span class="px-2 py-0.5 rounded bg-[var(--secondary)] border border-[var(--border)] text-[var(--foreground)]">bull_flag</span>
+            <span class="px-2 py-0.5 rounded bg-[var(--secondary)] border border-[var(--border)] text-[var(--foreground)]">fair_price_reversion</span>
+          </div>
+          <p class="text-[var(--muted-foreground)] leading-relaxed">
+            Full-board Stage 0 scan across every baked-in detector on each closed bar (<strong class="text-[var(--foreground)]">0 LLM tokens</strong> on non-triggers). Conflict policy decides whether opposing signals stand aside or defer to priority order.
+          </p>
+        </div>
+      </div>
+
+      <!-- Intraday Handoff Timeline SVG (09:29 -> 16:45 ET) -->
+      <div class="bg-[var(--content)] border border-[var(--card-border)] rounded-xl p-3.5 space-y-2">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span class="font-semibold text-[var(--foreground)]">Intraday Session Handoff Timeline (America/New_York)</span>
+          <span class="font-mono text-[var(--muted-foreground)]">SessionContextTelemetry emitted on every bar close</span>
+        </div>
+        <div class="w-full overflow-x-auto">
+          <svg viewBox="0 0 920 205" class="w-full min-w-[740px] block" role="img" aria-label="Intraday session handoff timeline from 09:29 ET pre-open anchor through 16:45 ET flatten cutoff">
+            <g font-family="ui-sans-serif, system-ui, sans-serif">
+              <!-- Timeline Spine -->
+              <line x1="36" y1="74" x2="884" y2="74" stroke="var(--border)" stroke-width="3" />
+
+              <!-- Segment 1: 09:29 ET Anchor -->
+              <rect x="20" y="20" width="142" height="40" rx="8" fill="var(--secondary)" stroke="var(--chart-2)" stroke-width="1.5" />
+              <text x="91" y="37" font-size="12" font-weight="700" text-anchor="middle" fill="var(--foreground)">09:29 / 09:30 ET</text>
+              <text x="91" y="53" font-size="12" text-anchor="middle" fill="var(--muted-foreground)">Pre-Open Anchor</text>
+              <circle cx="91" cy="74" r="6" fill="var(--chart-2)" />
+              <rect x="20" y="92" width="142" height="96" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1" />
+              <text x="30" y="112" font-size="12" font-weight="700" fill="var(--foreground)">Initial Fair Price</text>
+              <text x="30" y="130" font-size="12" fill="var(--muted-foreground)">Locks open price</text>
+              <text x="30" y="147" font-size="12" fill="var(--muted-foreground)">&amp; open candle range</text>
+              <text x="30" y="164" font-size="12" fill="var(--muted-foreground)">in session_bars</text>
+              <text x="30" y="180" font-size="12" font-weight="600" fill="var(--chart-2)">ANCHORED_FROM_BARS</text>
+
+              <!-- Segment 2: 09:30 - 09:45 ET -->
+              <rect x="178" y="20" width="212" height="40" rx="8" fill="var(--secondary)" stroke="var(--chart-1)" stroke-width="1.5" />
+              <text x="284" y="37" font-size="12" font-weight="700" text-anchor="middle" fill="var(--foreground)">09:30 &ndash; 09:45 ET</text>
+              <text x="284" y="53" font-size="12" text-anchor="middle" fill="var(--muted-foreground)">Opening Drive + ORB Build</text>
+              <circle cx="284" cy="74" r="6" fill="var(--chart-1)" />
+              <rect x="178" y="92" width="212" height="96" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1" />
+              <text x="188" y="112" font-size="12" font-weight="700" fill="var(--foreground)">Phase 1 · Momentum Bell</text>
+              <text x="188" y="130" font-size="12" fill="var(--muted-foreground)">&#8226; opening_drive_bos active</text>
+              <text x="188" y="147" font-size="12" fill="var(--muted-foreground)">&#8226; 15m ORB High/Low forms</text>
+              <text x="188" y="164" font-size="12" fill="var(--muted-foreground)">&#8226; Tier lock: 25/38 vs 50/76</text>
+              <text x="188" y="180" font-size="12" font-weight="600" fill="var(--chart-1)">Volatility Bracket Set</text>
+
+              <!-- Segment 3: 09:45 - 11:00 ET -->
+              <rect x="406" y="20" width="268" height="40" rx="8" fill="var(--secondary)" stroke="var(--success)" stroke-width="1.5" />
+              <text x="540" y="37" font-size="12" font-weight="700" text-anchor="middle" fill="var(--foreground)">09:45 &ndash; 11:00 ET</text>
+              <text x="540" y="53" font-size="12" text-anchor="middle" fill="var(--muted-foreground)">Reversion · Late-Start Window</text>
+              <circle cx="540" cy="74" r="6" fill="var(--success)" />
+              <rect x="406" y="92" width="268" height="96" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1" />
+              <text x="416" y="112" font-size="12" font-weight="700" fill="var(--foreground)">Phase 2 · Multi-Setup Handoff</text>
+              <text x="416" y="130" font-size="12" fill="var(--muted-foreground)">&#8226; fair_price_reversion + balance box</text>
+              <text x="416" y="147" font-size="12" fill="var(--muted-foreground)">&#8226; orb_15m, vwap_reclaim, bull_flag</text>
+              <text x="416" y="164" font-size="12" fill="var(--muted-foreground)">&#8226; Late login? Override / buffer loads</text>
+              <text x="416" y="180" font-size="12" font-weight="600" fill="var(--success)">Confluence +0.03 per extra</text>
+
+              <!-- Segment 4: 11:00 - 16:45 ET -->
+              <rect x="690" y="20" width="210" height="40" rx="8" fill="var(--secondary)" stroke="var(--warning)" stroke-width="1.5" />
+              <text x="795" y="37" font-size="12" font-weight="700" text-anchor="middle" fill="var(--foreground)">11:00 &ndash; 16:45 ET</text>
+              <text x="795" y="53" font-size="12" text-anchor="middle" fill="var(--muted-foreground)">Midday Guard &amp; Flatten</text>
+              <circle cx="795" cy="74" r="6" fill="var(--warning)" />
+              <rect x="690" y="92" width="210" height="96" rx="10" fill="var(--card)" stroke="var(--card-border)" stroke-width="1" />
+              <text x="700" y="112" font-size="12" font-weight="700" fill="var(--foreground)">Phase 3 · Liquidity Decay</text>
+              <text x="700" y="130" font-size="12" fill="var(--muted-foreground)">&#8226; Post-11:00 double-BOS rule</text>
+              <text x="700" y="147" font-size="12" fill="var(--muted-foreground)">&#8226; Dynamic balance box updates</text>
+              <text x="700" y="164" font-size="12" fill="var(--muted-foreground)">&#8226; Prop-firm flatten cutoff</text>
+              <text x="700" y="180" font-size="12" font-weight="600" fill="var(--warning)">Strict Risk Circuit Breakers</text>
+            </g>
+          </svg>
+        </div>
+      </div>
+
+      <!-- Two-Column Deep Dive: Arbitration Rules + 3-Tier Late-Start Anchoring -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+
+        <!-- Confluence & Conflict Arbitration -->
+        <div class="bg-[var(--content)] border border-[var(--card-border)] rounded-xl p-4 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-sm font-bold text-[var(--foreground)]">Confluence Boosting &amp; Conflict Arbitration</h3>
+            <span class="font-mono px-2 py-0.5 rounded badge-muted">PlaybookArbitrationOutcome</span>
+          </div>
+          <div class="space-y-2.5">
+            <div class="bg-[var(--card)] border border-[var(--card-border)] rounded-lg p-3 space-y-1">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-mono font-bold text-[var(--success)]">CONFLUENCE_BOOSTED</span>
+                <span class="px-2 py-0.5 rounded badge-success font-semibold">1 LLM Call</span>
+              </div>
+              <p class="text-[var(--muted-foreground)] leading-relaxed">
+                Multiple detectors fire in the <strong class="text-[var(--foreground)]">same direction</strong>. FastPath picks the highest-grade / highest-probability primary setup, adds <span class="font-mono text-[var(--foreground)]">+0.03 &times; min(2, extra)</span> calibrated confidence (capped at <span class="font-mono">0.95</span>), can promote grade <span class="font-mono text-[var(--foreground)]">A &rarr; A+</span> at <span class="font-mono">&ge; 0.76</span> (unless Stage 2 cautions), and runs Stage 1/2 <strong>once</strong> on the primary.
+              </p>
+            </div>
+            <div class="bg-[var(--card)] border border-[var(--card-border)] rounded-lg p-3 space-y-1">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-mono font-bold text-[var(--warning)]">CONFLICT_STAND_ASIDE</span>
+                <span class="px-2 py-0.5 rounded badge-warning font-semibold">stand_aside (default)</span>
+              </div>
+              <p class="text-[var(--muted-foreground)] leading-relaxed">
+                Opposing detectors fire simultaneously (e.g., <span class="font-mono">orb_15m</span> long vs. <span class="font-mono">fair_price_reversion</span> short). Emits no trade setup, spends <strong class="text-[var(--foreground)]">0 LLM tokens</strong>, and logs the full conflict trace in <span class="font-mono">ProvenanceRecord</span>.
+              </p>
+            </div>
+            <div class="bg-[var(--card)] border border-[var(--card-border)] rounded-lg p-3 space-y-1">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-mono font-bold text-[var(--chart-1)]">PRIORITY_RESOLVED</span>
+                <span class="px-2 py-0.5 rounded badge-accent font-semibold">priority_order</span>
+              </div>
+              <p class="text-[var(--muted-foreground)] leading-relaxed">
+                Opt-in policy: when long and short detectors conflict, the first passing detector in the user's armed playbook order wins direction and filters confluence to matching-direction peers only.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3-Tier Late-Start (09:45 / 10:00 ET) Anchoring -->
+        <div class="bg-[var(--content)] border border-[var(--card-border)] rounded-xl p-4 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-sm font-bold text-[var(--foreground)]">3-Tier Late-Start (09:45 / 10:00 ET) Anchor Recovery</h3>
+            <span class="font-mono px-2 py-0.5 rounded badge-muted">SessionAnchorStatus</span>
+          </div>
+          <div class="space-y-2.5">
+            <div class="bg-[var(--card)] border border-[var(--card-border)] rounded-lg p-3 space-y-1">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-bold text-[var(--foreground)]">Tier 1 · Persistent Session Buffer</span>
+                <span class="font-mono text-[var(--success)]">ANCHORED_FROM_BARS</span>
+              </div>
+              <p class="text-[var(--muted-foreground)] leading-relaxed">
+                The <span class="font-mono">session_bars</span> table (<span class="font-mono">POST/GET/DELETE /api/watchman/session-bars</span>) persists closed bars from the 09:29/09:30 ET bell keyed by <span class="font-mono">(session_date_et, symbol, timeframe)</span>, so restarting or logging in late automatically merges morning history.
+              </p>
+            </div>
+            <div class="bg-[var(--card)] border border-[var(--card-border)] rounded-lg p-3 space-y-1">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-bold text-[var(--foreground)]">Tier 2 · Webhook &amp; Override Enrichment</span>
+                <span class="font-mono text-[var(--chart-1)]">ANCHORED_FROM_OVERRIDE</span>
+              </div>
+              <p class="text-[var(--muted-foreground)] leading-relaxed">
+                If the open bar is absent, <span class="font-mono">extract_anchor_override_from_context()</span> pulls <span class="font-mono">initial_fair_price</span>, <span class="font-mono">opening_candle_range_pts</span>, and <span class="font-mono">orb_15m_low/high</span> from TradingView webhooks — or the user enters them in the <strong>Session Open Anchors Drawer</strong>. Dynamic balance-box scans adapt automatically (<span class="font-mono">session_open_idx=-1</span>).
+              </p>
+            </div>
+            <div class="bg-[var(--card)] border border-[var(--card-border)] rounded-lg p-3 space-y-1">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-bold text-[var(--foreground)]">Tier 3 · Strict Missing-Anchor Guard</span>
+                <span class="font-mono text-[var(--error)]">SESSION_ANCHOR_MISSING</span>
+              </div>
+              <p class="text-[var(--muted-foreground)] leading-relaxed">
+                With <span class="font-mono">require_session_anchor=True</span>, FastPath refuses to silently hallucinate a 10:00 ET price as the day's open anchor — halting at Stage 0 (<strong class="text-[var(--foreground)]">0 LLM tokens</strong>) and surfacing the anchor drawer until real opening data is supplied.
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 3: Master Strategy & Indicator Comparison Matrix -->
     <section class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 sm:p-6 space-y-4">
       <div>
-        <h2 class="text-lg font-bold text-[var(--foreground)]">2. Master Strategy &amp; Indicator Comparison Matrix</h2>
+        <h2 class="text-lg font-bold text-[var(--foreground)]">3. Master Strategy &amp; Indicator Comparison Matrix</h2>
         <p class="text-xs text-[var(--muted-foreground)]">
           Side-by-side breakdown of how each baked-in pattern uses RVOL, Session VWAP, time windows, and stop/target geometry.
         </p>
@@ -367,13 +573,13 @@
       </div>
     </section>
 
-    <!-- Section 3: Core Indicator Engines & Volatility Brackets -->
+    <!-- Section 4: Core Indicator Engines & Volatility Brackets -->
     <section class="grid grid-cols-1 lg:grid-cols-2 gap-4">
 
       <!-- Card A: RVOL & VWAP Mechanics -->
       <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 space-y-4">
         <div>
-          <h2 class="text-lg font-bold text-[var(--foreground)]">3. Indicators Under the Hood</h2>
+          <h2 class="text-lg font-bold text-[var(--foreground)]">4. Indicators Under the Hood</h2>
           <p class="text-xs text-[var(--muted-foreground)]">
             Pure Python deterministic math executed before any LLM tokens are spent.
           </p>
@@ -431,7 +637,7 @@
       <!-- Card B: Volatility Brackets Visual Scale + Fair Price Guardrails -->
       <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 space-y-4">
         <div>
-          <h2 class="text-lg font-bold text-[var(--foreground)]">4. Volatility Bracket Auto-Scaling</h2>
+          <h2 class="text-lg font-bold text-[var(--foreground)]">5. Volatility Bracket Auto-Scaling</h2>
           <p class="text-xs text-[var(--muted-foreground)]">
             JJ Simon's bracket model in <span class="font-mono">resolve_volatility_bracket()</span> preserves a fixed <strong>1.52R</strong> ratio instead of choking stops on wide opening candles.
           </p>
@@ -491,11 +697,11 @@
       </div>
     </section>
 
-    <!-- Section 5: Interactive Quant Bayesian Scorer & R-Distribution Lab -->
+    <!-- Section 6: Interactive Quant Bayesian Scorer & R-Distribution Lab -->
     <section class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 sm:p-6 space-y-4">
       <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
         <div>
-          <h2 class="text-lg font-bold text-[var(--foreground)]">5. Interactive Quant Bayesian Scorer &amp; Expected R-Distribution Lab</h2>
+          <h2 class="text-lg font-bold text-[var(--foreground)]">6. Interactive Quant Bayesian Scorer &amp; Expected R-Distribution Lab</h2>
           <p class="text-xs text-[var(--muted-foreground)]">
             Live simulation of <span class="font-mono">QuantBayesianScorerPlugin</span> (<span class="font-mono">backend/extensions/scorers.py</span>) paired with <span class="font-mono">PayoffDistributionVisualizerPlugin</span> (<span class="font-mono">backend/extensions/visualizers.py</span>) for a Long setup at 2.0R.
           </p>
@@ -1485,22 +1691,23 @@
       document.getElementById(id).addEventListener("input", updateSimulator);
     });
 
-    const themeBtn = document.getElementById("theme-toggle");
-    if (themeBtn) {
-      themeBtn.addEventListener("click", () => {
+    renderAll();
+    updateSimulator();
+
+    (function initStandaloneThemeToggle() {
+      const btn = document.getElementById("theme-toggle");
+      if (!btn) return;
+      btn.addEventListener("click", () => {
         const isLight = document.documentElement.getAttribute("data-theme") === "light";
         if (isLight) {
           document.documentElement.removeAttribute("data-theme");
-          themeBtn.textContent = "Light Mode";
+          btn.textContent = "Light Mode";
         } else {
           document.documentElement.setAttribute("data-theme", "light");
-          themeBtn.textContent = "Dark Mode";
+          btn.textContent = "Dark Mode";
         }
       });
-    }
-
-    renderAll();
-    updateSimulator();
+    })();
   </script>
 </body>
 </html>

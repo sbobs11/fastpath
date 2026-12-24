@@ -102,10 +102,20 @@ export function MultiAccountMatrix({
     >
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="rounded-full bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-300">
-            Grade {setup.setup_grade} · {setup.symbol} {timeframe} ({setup.pattern_id}) ·{" "}
-            {Math.round(setup.calibrated_probability * 100)}% conf · {alertTimeEt}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-full bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-300">
+              Grade {setup.setup_grade} · {setup.symbol} {timeframe} ({setup.pattern_id}) ·{" "}
+              {Math.round(setup.calibrated_probability * 100)}% conf · {alertTimeEt}
+            </span>
+            {setup.confluence_patterns && setup.confluence_patterns.length > 0 ? (
+              <span
+                id="verdict-confluence-badge"
+                className="rounded-full border border-sky-500/50 bg-sky-500/15 px-2 py-0.5 font-mono text-[11px] font-medium text-sky-200"
+              >
+                +{setup.confluence_patterns.join(", +")} confluence
+              </span>
+            ) : null}
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <span
               id="signal-validity-pill"

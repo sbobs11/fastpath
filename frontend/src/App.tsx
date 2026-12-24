@@ -29,17 +29,34 @@ import {
   AccountState,
   AnalyticsSummary,
   ClassicPatternId,
+  ConflictResolutionPolicy,
   FuturesRootSymbol,
   OHLCVBar,
   PortfolioRoutingPolicy,
   ProvenanceRecord,
   RuleProfile,
+  SessionAnchorOverride,
+  SessionContextTelemetry,
+  SessionPlaybookPreset,
   SetupEvaluationEnvelope,
   SetupGrade,
   SetupTimeframe,
   TailoredOrderPlan,
   TradeOutcome,
 } from "./types/contracts";
+
+const PLAYBOOK_PRESETS: Record<SessionPlaybookPreset, ClassicPatternId[]> = {
+  jjsimon_full_session: ["opening_drive_bos", "fair_price_reversion"],
+  classic_momentum: ["orb_15m", "vwap_reclaim", "bull_flag"],
+  all_patterns: [
+    "orb_15m",
+    "opening_drive_bos",
+    "vwap_reclaim",
+    "bull_flag",
+    "fair_price_reversion",
+  ],
+  single_custom: ["orb_15m"],
+};
 
 const FALLBACK_PROFILE: RuleProfile = {
   profile_id: "prop_topstep_50k",
@@ -113,6 +130,13 @@ export function App() {
   const [symbol, setSymbol] = useState<FuturesRootSymbol>("MNQ");
   const [timeframe, setTimeframe] = useState<SetupTimeframe>("5m");
   const [patternId, setPatternId] = useState<ClassicPatternId>("orb_15m");
+  const [playbookPreset, setPlaybookPreset] = useState<SessionPlaybookPreset>("single_custom");
+  const [activePatternIds, setActivePatternIds] = useState<ClassicPatternId[]>(["orb_15m"]);
+  const [conflictPolicy, setConflictPolicy] = useState<ConflictResolutionPolicy>("stand_aside");
+  const [requireSessionAnchor, setRequireSessionAnchor] = useState(false);
+  const [anchorOverride, setAnchorOverride] = useState<SessionAnchorOverride | null>(null);
+  const [sessionContext, setSessionContext] = useState<SessionContextTelemetry | null>(null);
+  const [lastStartIdx, setLastStartIdx] = useState<number>(0);
   const [minGrade, setMinGrade] = useState<SetupGrade>("A");
   const [htfEnabled, setHtfEnabled] = useState(true);
   const [pushEnabled, setPushEnabled] = useState(true);
@@ -229,12 +253,44 @@ export function App() {
     return res.data;
   };
 
+  const handleSelectPlaybookPreset = (preset: SessionPlaybookPreset) => {
+    const ids = [...PLAYBOOK_PRESETS[preset]];
+    setPlaybookPreset(preset);
+    setActivePatternIds(ids);
+    if (ids[0]) setPatternId(ids[0]);
+  };
+
+  const handleTogglePatternId = (pid: ClassicPatternId) => {
+    setActivePatternIds((prev) => {
+      const exists = prev.includes(pid);
+      if (exists && prev.length <= 1) return prev;
+      const next = exists ? prev.filter((item) => item !== pid) : [...prev, pid];
+      setPlaybookPreset("single_custom");
+      if (next[0]) setPatternId(next[0]);
+      return next;
+    });
+  };
+
+  const handleChangeSinglePattern = (pid: ClassicPatternId) => {
+    setPatternId(pid);
+    setPlaybookPreset("single_custom");
+    setActivePatternIds([pid]);
+  };
+
   const handleEvaluateFixture = async (
     fixtureId: WatchmanFixtureId,
-    accountOverride?: AccountState
+    accountOverride?: AccountState,
+    opts?: {
+      startIdx?: number;
+      forcePlaybook?: boolean;
+      requireAnchorOverride?: boolean;
+      overridePatch?: SessionAnchorOverride | null;
+    }
   ) => {
     setIsEvaluating(true);
     setLastFixtureId(fixtureId);
+    const effectiveStartIdx = opts?.startIdx ?? 0;
+    setLastStartIdx(effectiveStartIdx);
     const reqSymbol: FuturesRootSymbol =
       fixtureId === "nq_5m_wide_atr_downshift" ? "NQ" : symbol === "NQ" ? "MNQ" : symbol;
     const reqPattern: ClassicPatternId =
@@ -251,14 +307,24 @@ export function App() {
                   fixtureId === "nq_5m_wide_atr_downshift"
                 ? "orb_15m"
                 : patternId;
+    const usePlaybookMode = activePatternIds.length > 1 || Boolean(opts?.forcePlaybook);
     const defaultSliceLen = fixtureId === "mnq_5m_opening_drive_high_vol" ? 3 : 8;
     const useMultiAccount =
       !accountOverride && routingPolicy.mode === "multi_account_tailored";
+    const resolvedOverride =
+      opts?.overridePatch !== undefined ? opts.overridePatch : anchorOverride;
+    const resolvedRequireAnchor = opts?.requireAnchorOverride ?? requireSessionAnchor;
     try {
       const res = await evaluateBarClose({
         symbol: reqSymbol,
         timeframe,
         pattern_id: reqPattern,
+        ...(usePlaybookMode
+          ? { pattern_ids: activePatternIds, conflict_policy: conflictPolicy }
+          : {}),
+        anchor_override: resolvedOverride,
+        require_session_anchor: resolvedRequireAnchor,
+        start_idx: effectiveStartIdx,
         min_grade: minGrade,
         slack_enabled: slackEnabled,
         unexpected_news_repricing: newsDriftActive,
@@ -271,14 +337,19 @@ export function App() {
       setDataSource(res.source);
       setHeartbeat(res.data.heartbeat_message);
       setInputBars(res.data.input_bars);
-      setPatternId(reqPattern);
+      setSessionContext(res.data.session_context ?? null);
+      if (!usePlaybookMode) {
+        setPatternId(reqPattern);
+      } else if (res.data.envelope) {
+        setPatternId(res.data.envelope.setup.pattern_id);
+      }
       if (res.data.detected && res.data.envelope) {
         const nowMs = Date.now();
         setEnvelope(res.data.envelope);
         setEnvelopeReceivedAtMs(nowMs);
         setNowTickMs(nowMs);
         setExpiredUnlocked(false);
-        setAlertTimeEt("10:05 ET");
+        setAlertTimeEt(fixtureId === "mnq_5m_opening_drive_high_vol" ? "09:40 ET" : "10:05 ET");
         setSymbol(reqSymbol);
         if (useMultiAccount || routingPolicy.enable_rotation_queue) {
           const stateRes = await fetchWatchmanState();
@@ -304,6 +375,44 @@ export function App() {
       await refreshOutcomesAndAnalytics();
     } finally {
       setIsEvaluating(false);
+    }
+  };
+
+  const handleToggleQuickJjSimonPlaybook = () => {
+    if (playbookPreset === "jjsimon_full_session") {
+      handleSelectPlaybookPreset("single_custom");
+    } else {
+      handleSelectPlaybookPreset("jjsimon_full_session");
+    }
+  };
+
+  const handleSimulateLateStart = () => {
+    setIbkrStageMessage(null);
+    setRequireSessionAnchor(true);
+    setAnchorOverride(null);
+    void handleEvaluateFixture("mnq_5m_fair_price_reversion", undefined, {
+      startIdx: 3,
+      requireAnchorOverride: true,
+      overridePatch: null,
+    });
+  };
+
+  const handleApplyAnchorOverride = (override: SessionAnchorOverride) => {
+    setAnchorOverride(override);
+    const targetFixture = lastFixtureId ?? "mnq_5m_fair_price_reversion";
+    void handleEvaluateFixture(targetFixture, undefined, {
+      startIdx: lastStartIdx,
+      overridePatch: override,
+    });
+  };
+
+  const handleClearAnchorOverride = () => {
+    setAnchorOverride(null);
+    if (lastFixtureId) {
+      void handleEvaluateFixture(lastFixtureId, undefined, {
+        startIdx: lastStartIdx,
+        overridePatch: null,
+      });
     }
   };
 
@@ -799,6 +908,10 @@ export function App() {
             symbol={symbol}
             timeframe={timeframe}
             patternId={patternId}
+            activePatternIds={activePatternIds}
+            playbookPreset={playbookPreset}
+            sessionContext={sessionContext}
+            anchorOverride={anchorOverride}
             minGrade={minGrade}
             htfEnabled={htfEnabled}
             pushEnabled={pushEnabled}
@@ -821,6 +934,10 @@ export function App() {
             onTogglePause={() => setIsLive((prev) => !prev)}
             onToggleWhy={() => setWhyOpen((prev) => !prev)}
             onToggleNewsDrift={() => setNewsDriftActive((prev) => !prev)}
+            onToggleQuickJjSimonPlaybook={handleToggleQuickJjSimonPlaybook}
+            onApplyAnchorOverride={handleApplyAnchorOverride}
+            onClearAnchorOverride={handleClearAnchorOverride}
+            onSimulateLateStart={handleSimulateLateStart}
             onUnlockExpired={() => setExpiredUnlocked(true)}
             onBackToWatch={() => {
               setIbkrStageMessage(null);
@@ -845,6 +962,10 @@ export function App() {
             symbol={symbol}
             timeframe={timeframe}
             patternId={patternId}
+            activePatternIds={activePatternIds}
+            playbookPreset={playbookPreset}
+            conflictPolicy={conflictPolicy}
+            requireSessionAnchor={requireSessionAnchor}
             minGrade={minGrade}
             htfEnabled={htfEnabled}
             pushEnabled={pushEnabled}
@@ -858,7 +979,11 @@ export function App() {
             routingPolicy={routingPolicy}
             onChangeSymbol={setSymbol}
             onChangeTimeframe={setTimeframe}
-            onChangePattern={setPatternId}
+            onChangePattern={handleChangeSinglePattern}
+            onTogglePatternId={handleTogglePatternId}
+            onSelectPlaybookPreset={handleSelectPlaybookPreset}
+            onChangeConflictPolicy={setConflictPolicy}
+            onToggleRequireSessionAnchor={() => setRequireSessionAnchor((prev) => !prev)}
             onChangeMinGrade={setMinGrade}
             onToggleHtf={() => setHtfEnabled((prev) => !prev)}
             onTogglePush={() => setPushEnabled((prev) => !prev)}

@@ -422,6 +422,25 @@ ClassicPatternId = Literal[
     "fair_price_reversion",
 ]
 VolatilityBracketTier = Literal["standard_25_38", "expanded_50_76"]
+SessionPlaybookPreset = Literal[
+    "single_custom",
+    "jjsimon_full_session",
+    "classic_momentum",
+    "all_patterns",
+]
+SessionAnchorStatus = Literal[
+    "ANCHORED_FROM_BARS",
+    "ANCHORED_FROM_OVERRIDE",
+    "SESSION_ANCHOR_MISSING",
+]
+PlaybookArbitrationOutcome = Literal[
+    "SINGLE_DETECTED",
+    "CONFLUENCE_BOOSTED",
+    "CONFLICT_STAND_ASIDE",
+    "PRIORITY_RESOLVED",
+    "NONE_DETECTED",
+]
+ConflictResolutionPolicy = Literal["stand_aside", "priority_order"]
 ActiveBracketStatus = Literal["OPEN", "STOP_HIT", "TARGET_HIT"]
 PositionDirection = Literal["long", "short"]
 ContractSizeTier = Literal["MICRO", "MINI"]
@@ -566,6 +585,56 @@ class OHLCVBar(BaseModel):
         return self
 
 
+class SessionAnchorOverride(BaseModel):
+    """Manual or webhook-supplied opening session anchors for mid-session logins."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    fair_price_anchor: float | None = Field(default=None, gt=0.0)
+    opening_candle_range_pts: float | None = Field(default=None, ge=0.0)
+    volatility_bracket_tier: VolatilityBracketTier | None = None
+    orb_15m_high: float | None = Field(default=None, gt=0.0)
+    orb_15m_low: float | None = Field(default=None, gt=0.0)
+
+    @model_validator(mode="after")
+    def _validate_orb_bounds(self) -> Self:
+        if (
+            self.orb_15m_high is not None
+            and self.orb_15m_low is not None
+            and self.orb_15m_low > self.orb_15m_high
+        ):
+            raise ValueError("orb_15m_low must be <= orb_15m_high")
+        return self
+
+
+class SessionContextTelemetry(BaseModel):
+    """Always-on per-bar session telemetry surfaced on Live Watch regardless of trigger."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    symbol: FuturesRootSymbol
+    timeframe: SetupTimeframe
+    evaluated_at_utc: datetime
+    bar_count: int = Field(ge=0)
+    last_close: float = Field(gt=0.0)
+    session_vwap: float = Field(gt=0.0)
+    rvol: float = Field(ge=0.0)
+    atr_14: float = Field(ge=0.0)
+    anchor_status: SessionAnchorStatus = "ANCHORED_FROM_BARS"
+    initial_open_anchor: float | None = Field(default=None, gt=0.0)
+    fair_price_anchor: float | None = Field(default=None, gt=0.0)
+    fair_price_relocated: bool = False
+    consolidation_box_high: float | None = Field(default=None, gt=0.0)
+    consolidation_box_low: float | None = Field(default=None, gt=0.0)
+    opening_candle_range_pts: float | None = Field(default=None, ge=0.0)
+    volatility_bracket_tier: VolatilityBracketTier | None = None
+    orb_15m_high: float | None = Field(default=None, gt=0.0)
+    orb_15m_low: float | None = Field(default=None, gt=0.0)
+    extension_efficiency: float | None = Field(default=None, ge=0.0, le=1.0)
+    trend_15m: SignalDirection = "neutral"
+    trend_1h: SignalDirection = "neutral"
+
+
 class MultiTimeframeContext(BaseModel):
     """Higher-timeframe levels rolled up deterministically from intraday bars."""
 
@@ -588,6 +657,8 @@ class MultiTimeframeContext(BaseModel):
     bos_pivot_price: float | None = Field(default=None, gt=0.0)
     swing_prominence_pts: float | None = Field(default=None, ge=0.0)
     extension_efficiency: float | None = Field(default=None, ge=0.0, le=1.0)
+    anchor_status: SessionAnchorStatus = "ANCHORED_FROM_BARS"
+    initial_open_anchor: float | None = Field(default=None, gt=0.0)
 
 
 class ActivePositionState(BaseModel):
@@ -660,6 +731,8 @@ class TradeSetup(BaseModel):
     bear_risks: list[str] = Field(default_factory=list)
     validity_window_seconds: int = Field(default=180, ge=15, le=3600)
     valid_until_utc: datetime | None = None
+    confluence_patterns: list[ClassicPatternId] = Field(default_factory=list)
+    arbitration_outcome: PlaybookArbitrationOutcome = "SINGLE_DETECTED"
 
     @model_validator(mode="after")
     def _validate_entry_zone(self) -> Self:
@@ -900,6 +973,9 @@ class ProvenanceRecord(BaseModel):
     stage2_vision_notes: str | None = None
     tokens_spent: int = Field(default=0, ge=0)
     account_evaluation_traces: list[str] = Field(default_factory=list)
+    evaluated_patterns: list[ClassicPatternId] = Field(default_factory=list)
+    confluence_patterns: list[ClassicPatternId] = Field(default_factory=list)
+    arbitration_outcome: PlaybookArbitrationOutcome = "NONE_DETECTED"
 
 
 class TradeOutcome(BaseModel):
