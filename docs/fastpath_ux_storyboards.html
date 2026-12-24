@@ -1,0 +1,1170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FastPath — UX Storyboards &amp; User Flow Map</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    :root {
+      --background: #06090f;
+      --card: #0c121e;
+      --content: #0f172a;
+      --border: #1e293b;
+      --card-border: #1e293b;
+      --foreground: #f8fafc;
+      --muted-foreground: #94a3b8;
+      --primary: #10b981;
+      --primary-foreground: #022c22;
+      --success: #10b981;
+      --warning: #f59e0b;
+      --error: #f43f5e;
+      --link: #38bdf8;
+      --code-foreground: #e2e8f0;
+    }
+    html.light {
+      --background: #f8fafc;
+      --card: #ffffff;
+      --content: #f1f5f9;
+      --border: #cbd5e1;
+      --card-border: #e2e8f0;
+      --foreground: #0f172a;
+      --muted-foreground: #475569;
+      --primary: #059669;
+      --primary-foreground: #ffffff;
+      --success: #059669;
+      --warning: #b45309;
+      --error: #e11d48;
+      --link: #0284c7;
+      --code-foreground: #0f172a;
+    }
+    @media (prefers-color-scheme: light) {
+      :root:not(.dark) {
+        --background: #f8fafc;
+        --card: #ffffff;
+        --content: #f1f5f9;
+        --border: #cbd5e1;
+        --card-border: #e2e8f0;
+        --foreground: #0f172a;
+        --muted-foreground: #475569;
+        --primary: #059669;
+        --primary-foreground: #ffffff;
+        --success: #059669;
+        --warning: #b45309;
+        --error: #e11d48;
+        --link: #0284c7;
+        --code-foreground: #0f172a;
+      }
+    }
+    body {
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 14px;
+    }
+    .tint-success {
+      background-color: color-mix(in srgb, var(--success) 16%, transparent);
+      border-color: color-mix(in srgb, var(--success) 48%, transparent);
+      color: var(--success);
+    }
+    .tint-warning {
+      background-color: color-mix(in srgb, var(--warning) 16%, transparent);
+      border-color: color-mix(in srgb, var(--warning) 48%, transparent);
+      color: var(--warning);
+    }
+    .tint-error {
+      background-color: color-mix(in srgb, var(--error) 16%, transparent);
+      border-color: color-mix(in srgb, var(--error) 48%, transparent);
+      color: var(--error);
+    }
+    .tint-primary {
+      background-color: color-mix(in srgb, var(--primary) 16%, transparent);
+      border-color: color-mix(in srgb, var(--primary) 48%, transparent);
+      color: var(--primary);
+    }
+    .tint-link {
+      background-color: color-mix(in srgb, var(--link) 16%, transparent);
+      border-color: color-mix(in srgb, var(--link) 48%, transparent);
+      color: var(--link);
+    }
+    .wireframe-surface {
+      background-color: var(--content);
+      border: 1px solid var(--card-border);
+    }
+    .flow-node {
+      cursor: pointer;
+      transition: opacity 180ms ease, transform 180ms ease;
+    }
+    .flow-node:hover rect.node-box {
+      stroke-width: 2.5;
+    }
+    .flow-edge {
+      transition: opacity 180ms ease, stroke 180ms ease, stroke-width 180ms ease;
+    }
+    .tab-pill {
+      transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+    }
+    .scrollbar-thin::-webkit-scrollbar {
+      height: 6px;
+    }
+    .scrollbar-thin::-webkit-scrollbar-thumb {
+      background-color: var(--border);
+      border-radius: 9999px;
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased p-4 sm:p-6 m-0">
+  <div class="mx-auto max-w-[1320px] space-y-5">
+    <!-- Top Header & View Toggle -->
+    <header class="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--card-border)] pb-4">
+      <div class="min-w-0 space-y-1">
+        <div class="flex flex-wrap items-center gap-2">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true" class="shrink-0">
+            <path d="M5 17V12M10 17V7M15 17V10M20 17V5" stroke="var(--success)" stroke-width="2.2" stroke-linecap="round" />
+          </svg>
+          <h1 class="text-lg sm:text-xl font-semibold tracking-tight text-[var(--foreground)]">
+            FastPath — UX Storyboards &amp; User Flow Map
+          </h1>
+          <span class="tint-primary inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium">
+            HITL Non-Executing
+          </span>
+        </div>
+        <p class="text-xs sm:text-sm text-[var(--muted-foreground)]">
+          Hybrid State-Flow Map + 4-Frame UX Storyboards · HITL Non-Executing Intraday Co-Pilot
+        </p>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 shrink-0">
+        <div class="inline-flex items-center rounded-lg border border-[var(--border)] bg-[var(--card)] p-1 text-xs" role="group" aria-label="View mode">
+          <button
+            id="btn-mode-single"
+            type="button"
+            class="rounded-md px-3 py-1.5 font-medium transition-colors"
+            aria-pressed="true"
+          >
+            Single Flow
+          </button>
+          <button
+            id="btn-mode-all"
+            type="button"
+            class="rounded-md px-3 py-1.5 font-medium transition-colors"
+            aria-pressed="false"
+          >
+            Show All 5 Flows
+          </button>
+        </div>
+
+        <button
+          id="btn-toggle-theme"
+          type="button"
+          class="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-2 text-xs font-medium text-[var(--foreground)] transition-colors"
+          aria-label="Toggle light and dark theme"
+        >
+          Light Mode
+        </button>
+      </div>
+    </header>
+
+    <!-- Section A: Interactive User Flow & Screen-State Map -->
+    <section class="rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 sm:p-5 space-y-3" aria-labelledby="flow-map-heading">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 id="flow-map-heading" class="text-sm font-semibold text-[var(--foreground)]">
+            Screen-State &amp; Event Flow Map
+          </h2>
+          <p class="text-xs text-[var(--muted-foreground)]">
+            Click any node to jump to its primary storyboard. Active nodes highlight the selected flow path.
+          </p>
+        </div>
+        <div id="map-legend" class="flex flex-wrap items-center gap-3 text-xs text-[var(--muted-foreground)]">
+          <span class="inline-flex items-center gap-1.5">
+            <span class="inline-block h-2.5 w-2.5 rounded-full" style="background-color: var(--primary)"></span>
+            Active Path
+          </span>
+          <span class="inline-flex items-center gap-1.5">
+            <span class="inline-block h-2.5 w-2.5 rounded-full" style="background-color: var(--success)"></span>
+            Actionable
+          </span>
+          <span class="inline-flex items-center gap-1.5">
+            <span class="inline-block h-2.5 w-2.5 rounded-full" style="background-color: var(--warning)"></span>
+            Quiet / Guard
+          </span>
+          <span class="inline-flex items-center gap-1.5">
+            <span class="inline-block h-2.5 w-2.5 rounded-full" style="background-color: var(--error)"></span>
+            Lockout
+          </span>
+        </div>
+      </div>
+
+      <div class="w-full overflow-x-auto scrollbar-thin pb-1">
+        <svg
+          id="flow-map-svg"
+          viewBox="0 0 1120 278"
+          class="block h-auto w-full min-w-[760px]"
+          role="img"
+          aria-label="Interactive FastPath screen-state and event flow diagram"
+        >
+          <defs>
+            <marker id="arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--muted-foreground)" />
+            </marker>
+            <marker id="arrow-primary" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)" />
+            </marker>
+            <marker id="arrow-success" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--success)" />
+            </marker>
+            <marker id="arrow-warning" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--warning)" />
+            </marker>
+            <marker id="arrow-error" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--error)" />
+            </marker>
+          </defs>
+
+          <!-- Edges -->
+          <!-- configure -> watching -->
+          <path id="edge-configure-watching" class="flow-edge" d="M 164 138 L 204 138" fill="none" stroke="var(--muted-foreground)" stroke-width="2" marker-end="url(#arrow-muted)" />
+          <!-- watching -> pipeline -->
+          <path id="edge-watching-pipeline" class="flow-edge" d="M 358 138 L 398 138" fill="none" stroke="var(--muted-foreground)" stroke-width="2" marker-end="url(#arrow-muted)" />
+          <!-- pipeline -> veto (top branch) -->
+          <path id="edge-pipeline-veto" class="flow-edge" d="M 552 122 C 574 122, 574 48, 598 48" fill="none" stroke="var(--muted-foreground)" stroke-width="2" marker-end="url(#arrow-muted)" />
+          <!-- veto -> watching loop back -->
+          <path id="edge-veto-watching" class="flow-edge" d="M 678 16 C 678 4, 281 4, 281 100" fill="none" stroke="var(--muted-foreground)" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrow-muted)" />
+          <text id="label-veto-loop" x="480" y="18" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">Heartbeat only · no chime</text>
+
+          <!-- pipeline -> verdict (middle branch) -->
+          <path id="edge-pipeline-verdict" class="flow-edge" d="M 552 138 L 598 138" fill="none" stroke="var(--muted-foreground)" stroke-width="2" marker-end="url(#arrow-muted)" />
+          <!-- pipeline -> locked (bottom branch) -->
+          <path id="edge-pipeline-locked" class="flow-edge" d="M 552 154 C 574 154, 574 228, 598 228" fill="none" stroke="var(--muted-foreground)" stroke-width="2" marker-end="url(#arrow-muted)" />
+          <!-- verdict -> hitl -->
+          <path id="edge-verdict-hitl" class="flow-edge" d="M 758 138 L 796 138" fill="none" stroke="var(--muted-foreground)" stroke-width="2" marker-end="url(#arrow-muted)" />
+          <!-- hitl -> review -->
+          <path id="edge-hitl-review" class="flow-edge" d="M 946 138 L 968 138" fill="none" stroke="var(--muted-foreground)" stroke-width="2" marker-end="url(#arrow-muted)" />
+          <!-- locked -> review (cool-down) -->
+          <path id="edge-locked-review" class="flow-edge" d="M 758 228 L 1038 228 L 1038 178" fill="none" stroke="var(--muted-foreground)" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrow-muted)" />
+          <!-- locked -> configure (review rules) -->
+          <path id="edge-locked-configure" class="flow-edge" d="M 678 260 L 89 260 L 89 178" fill="none" stroke="var(--muted-foreground)" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrow-muted)" />
+          <text x="382" y="254" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">Review Account Rules</text>
+          <!-- hitl -> watching loop (outcome logged) -->
+          <path id="edge-hitl-watching" class="flow-edge" d="M 871 100 C 871 80, 296 80, 296 100" fill="none" stroke="var(--muted-foreground)" stroke-width="1.6" stroke-dasharray="4 4" marker-end="url(#arrow-muted)" />
+          <!-- verdict -> review (Proof inspect) -->
+          <path id="edge-verdict-review" class="flow-edge" d="M 678 172 C 678 196, 1020 196, 1020 176" fill="none" stroke="var(--muted-foreground)" stroke-width="1.6" stroke-dasharray="4 4" marker-end="url(#arrow-muted)" />
+
+          <!-- Nodes -->
+          <g id="node-configure" class="flow-node" data-target-flow="5" tabindex="0" role="button" aria-label="1. Pre-Bell Configure — opens Flow 5">
+            <rect class="node-box" x="14" y="102" width="150" height="72" rx="10" fill="var(--content)" stroke="var(--border)" stroke-width="1.5" />
+            <text x="89" y="131" text-anchor="middle" font-size="12" font-weight="600" fill="var(--foreground)">1. Pre-Bell Configure</text>
+            <text x="89" y="152" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">Scope · YAML Rules</text>
+          </g>
+
+          <g id="node-watching" class="flow-node" data-target-flow="1" tabindex="0" role="button" aria-label="2. Armed Calm Watch — opens Flow 1">
+            <rect class="node-box" x="206" y="102" width="152" height="72" rx="10" fill="var(--content)" stroke="var(--border)" stroke-width="1.5" />
+            <text x="282" y="131" text-anchor="middle" font-size="12" font-weight="600" fill="var(--foreground)">2. Armed Calm Watch</text>
+            <text x="282" y="152" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">ET Clock · Countdown</text>
+          </g>
+
+          <g id="node-pipeline" class="flow-node" data-target-flow="1" tabindex="0" role="button" aria-label="3. Bar-Close Triage — opens Flow 1">
+            <rect class="node-box" x="400" y="102" width="152" height="72" rx="10" fill="var(--content)" stroke="var(--border)" stroke-width="1.5" />
+            <text x="476" y="131" text-anchor="middle" font-size="12" font-weight="600" fill="var(--foreground)">3. Bar-Close Triage</text>
+            <text x="476" y="152" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">S0 → S1 Prob → S2</text>
+          </g>
+
+          <g id="node-veto" class="flow-node" data-target-flow="2" tabindex="0" role="button" aria-label="3a. Quiet Filter / Veto — opens Flow 2">
+            <rect class="node-box" x="600" y="18" width="158" height="58" rx="10" fill="var(--content)" stroke="var(--border)" stroke-width="1.5" />
+            <text x="679" y="42" text-anchor="middle" font-size="12" font-weight="600" fill="var(--foreground)">3a. Quiet Filter / Veto</text>
+            <text x="679" y="61" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">No Chime · Heartbeat</text>
+          </g>
+
+          <g id="node-verdict" class="flow-node" data-target-flow="3" tabindex="0" role="button" aria-label="3b. Verdict Card / Matrix — opens Flow 3">
+            <rect class="node-box" x="600" y="102" width="158" height="72" rx="10" fill="var(--content)" stroke="var(--border)" stroke-width="1.5" />
+            <text x="679" y="131" text-anchor="middle" font-size="12" font-weight="600" fill="var(--foreground)">3b. Verdict / Matrix</text>
+            <text x="679" y="152" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">Chime · 3:00 Window</text>
+          </g>
+
+          <g id="node-locked" class="flow-node" data-target-flow="4" tabindex="0" role="button" aria-label="3c. Protective Lockout — opens Flow 4">
+            <rect class="node-box" x="600" y="198" width="158" height="58" rx="10" fill="var(--content)" stroke="var(--border)" stroke-width="1.5" />
+            <text x="679" y="222" text-anchor="middle" font-size="12" font-weight="600" fill="var(--foreground)">3c. Protective Lockout</text>
+            <text x="679" y="241" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">Daily / DD Floor Hit</text>
+          </g>
+
+          <g id="node-hitl" class="flow-node" data-target-flow="1" tabindex="0" role="button" aria-label="4. Manual HITL and In-Flight — opens Flow 1">
+            <rect class="node-box" x="798" y="102" width="148" height="72" rx="10" fill="var(--content)" stroke="var(--border)" stroke-width="1.5" />
+            <text x="872" y="131" text-anchor="middle" font-size="12" font-weight="600" fill="var(--foreground)">4. Manual HITL</text>
+            <text x="872" y="152" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">Copy / Draft → Taken</text>
+          </g>
+
+          <g id="node-review" class="flow-node" data-target-flow="5" tabindex="0" role="button" aria-label="5. Proof and EOD History — opens Flow 5">
+            <rect class="node-box" x="970" y="102" width="136" height="72" rx="10" fill="var(--content)" stroke="var(--border)" stroke-width="1.5" />
+            <text x="1038" y="131" text-anchor="middle" font-size="12" font-weight="600" fill="var(--foreground)">5. Proof &amp; EOD</text>
+            <text x="1038" y="152" text-anchor="middle" font-size="12" fill="var(--muted-foreground)">Trace · Brier · CSV</text>
+          </g>
+        </svg>
+      </div>
+    </section>
+
+    <!-- Section B: Flow Selector Bar (5 Pills) -->
+    <nav id="flow-tabs" class="flex items-center gap-2 overflow-x-auto whitespace-nowrap scrollbar-thin pb-1" aria-label="Storyboard flows">
+      <!-- Populated by inline JS -->
+    </nav>
+
+    <!-- Section C: 4-Frame Visual Storyboards Container -->
+    <main id="storyboards-container" class="space-y-6">
+      <!-- Populated by inline JS -->
+    </main>
+
+    <!-- Compact Footer Note -->
+    <footer class="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--card-border)] pt-4 text-xs text-[var(--muted-foreground)]">
+      <span>Grounded in FastPath&apos;s current Live Watch, Multi-Account Matrix, Configure, ProofModal, and HistoryModal surfaces.</span>
+      <span class="font-mono">execution_mode=&quot;NON_EXECUTING_DRAFT&quot; · hitl_locked=true</span>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      const FLOWS = [
+        {
+          id: 1,
+          pill: "1. Happy Path (Calm Watch → Grade A Trade)",
+          title: "Flow 1 — Happy Path: Calm Watch → Grade A Verdict → Manual Bracket",
+          tag: "Primary Intraday Loop",
+          tagTone: "success",
+          goal: "Keep the trader completely unbothered until a high-conviction bar close qualifies, then hand them exact risk-guarded numbers to execute manually in seconds.",
+          activeNodes: ["watching", "pipeline", "verdict", "hitl"],
+          activeEdges: [
+            { id: "edge-watching-pipeline", tone: "primary" },
+            { id: "edge-pipeline-verdict", tone: "success" },
+            { id: "edge-verdict-hitl", tone: "success" },
+            { id: "edge-hitl-watching", tone: "primary" }
+          ],
+          refinements: [
+            "Entry vs. Outcome buttons share the same action row right now (Copy Bracket next to Won / Lost / Skip) — should Won / Lost stay tucked inside the In-Flight strip after clicking Taken to reduce mis-clicks under clock pressure?",
+            "The calm Watching card currently displays 7–8 fixture Replay buttons inline — should those live inside a collapsible Simulator drawer so the live session stays genuinely quiet?"
+          ],
+          frames: [
+            {
+              num: 1,
+              moment: "Armed & Hands-Off · 09:45–10:04 ET",
+              wireframe: `
+                <div class="space-y-2.5 text-xs">
+                  <div class="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--card-border)] pb-2">
+                    <span class="font-semibold text-[var(--foreground)]">FastPath</span>
+                    <span class="rounded-full border border-[var(--border)] bg-[var(--card)] px-2 py-0.5 font-mono text-xs text-[var(--muted-foreground)]">Topstep 50K · $850 left (≈ CA$1,173)</span>
+                  </div>
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-1.5">
+                      <span class="font-mono font-semibold text-[var(--foreground)]">MNQ · 5m</span>
+                      <span class="tint-success rounded-full border px-2 py-0.5 text-xs font-medium">Live</span>
+                    </div>
+                    <span class="font-mono font-semibold text-[var(--foreground)]">10:04:12 ET</span>
+                  </div>
+                  <div class="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-3 text-center space-y-1">
+                    <div class="font-semibold text-[var(--foreground)]">Watching MNQ on 5m closes</div>
+                    <div class="text-[var(--muted-foreground)]">Quiet until Grade A or higher qualifies</div>
+                  </div>
+                </div>
+              `,
+              context: "Trader focuses on their chart or morning routine with zero alert fatigue.",
+              system: "Countdown bar tracks the live 5m ET candle close; alerts armed (Push & Chime)."
+            },
+            {
+              num: 2,
+              moment: "Triggered Verdict · 10:05 ET Close",
+              wireframe: `
+                <div class="space-y-2 text-xs">
+                  <div class="flex flex-wrap items-center justify-between gap-1">
+                    <span class="tint-success rounded-full border px-2 py-0.5 font-medium">Grade A · 74% conf</span>
+                    <span class="tint-success rounded-full border px-2 py-0.5 font-mono">Entry 02:48</span>
+                  </div>
+                  <div class="text-sm font-semibold text-[var(--foreground)] font-mono">Buy 3 MNQ @ 21,450.00</div>
+                  <div class="rounded-md border border-[var(--border)] bg-[var(--card)] p-1.5">
+                    <svg viewBox="0 0 240 66" class="block w-full h-auto" aria-label="Mini setup candle and target strip">
+                      <line x1="6" y1="14" x2="158" y2="14" stroke="var(--success)" stroke-width="1.5" stroke-dasharray="4 3" />
+                      <text x="164" y="18" font-size="12" font-family="monospace" fill="var(--success)">+2.0R</text>
+                      <line x1="6" y1="36" x2="158" y2="36" stroke="var(--primary)" stroke-width="1.5" stroke-dasharray="4 3" />
+                      <text x="164" y="40" font-size="12" font-family="monospace" fill="var(--primary)">Buy</text>
+                      <line x1="6" y1="56" x2="158" y2="56" stroke="var(--error)" stroke-width="1.5" stroke-dasharray="4 3" />
+                      <text x="164" y="60" font-size="12" font-family="monospace" fill="var(--error)">Stop</text>
+                      <rect x="20" y="44" width="8" height="10" rx="1" fill="var(--success)" />
+                      <rect x="44" y="38" width="8" height="12" rx="1" fill="var(--error)" />
+                      <rect x="68" y="39" width="8" height="13" rx="1" fill="var(--success)" />
+                      <rect x="92" y="32" width="8" height="12" rx="1" fill="var(--success)" />
+                      <rect x="116" y="25" width="8" height="14" rx="1" fill="var(--success)" />
+                      <rect x="140" y="22" width="8" height="13" rx="1" fill="var(--success)" />
+                    </svg>
+                  </div>
+                  <div class="grid grid-cols-3 gap-1.5 font-mono text-center">
+                    <div class="rounded bg-[var(--card)] border border-[var(--border)] py-1 text-[var(--error)]">-$150</div>
+                    <div class="rounded bg-[var(--card)] border border-[var(--border)] py-1 text-[var(--success)]">+$300</div>
+                    <div class="rounded bg-[var(--card)] border border-[var(--border)] py-1 text-[var(--foreground)]">$700 buf</div>
+                  </div>
+                </div>
+              `,
+              context: "Single chime pulls the trader back only when S0, S1, and S2 all agree.",
+              system: "Risk Engine locks exact MNQ size, ATM tick hint, and 3:00 entry validity timer."
+            },
+            {
+              num: 3,
+              moment: "HITL Review & Staging · 10:05:30 ET",
+              wireframe: `
+                <div class="space-y-2.5 text-xs">
+                  <div class="rounded-lg border border-[var(--border)] bg-[var(--card)] p-2.5 space-y-1">
+                    <div class="font-medium text-[var(--muted-foreground)]">Watch out for</div>
+                    <div class="text-[var(--foreground)]">Overhead 1h supply near 21,505 may stall first push.</div>
+                  </div>
+                  <div class="flex flex-wrap gap-1.5">
+                    <span class="rounded-md px-2.5 py-1 font-semibold" style="background-color: var(--primary); color: var(--primary-foreground);">Copy Bracket</span>
+                    <span class="tint-link rounded-md border px-2 py-1 font-medium">Stage IBKR (transmit=False)</span>
+                    <span class="rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-1 font-medium text-[var(--foreground)]">Taken</span>
+                  </div>
+                  <div class="flex flex-wrap items-center justify-between gap-1 text-[var(--muted-foreground)] border-t border-[var(--card-border)] pt-2">
+                    <span class="font-mono">EN · SL · TP bare copy</span>
+                    <span class="underline">Why this works · Proof</span>
+                  </div>
+                </div>
+              `,
+              context: "Trader checks the bear critique, pastes bracket into TopstepX/Tradovate (or reviews IBKR draft), and submits manually.",
+              system: "FastPath never transmits live orders; clicking Taken starts position tracking."
+            },
+            {
+              num: 4,
+              moment: "In-Flight & Close-Out · 10:22 ET",
+              wireframe: `
+                <div class="space-y-2.5 text-xs">
+                  <div class="tint-link rounded-lg border p-2.5 space-y-1 font-mono">
+                    <div class="font-semibold">OPEN: LONG 3x MNQ · TARGET_HIT</div>
+                    <div class="text-[var(--muted-foreground)]">SL 21,425.00 · TP 21,500.00</div>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <span class="tint-success rounded-md border px-2.5 py-1 font-mono font-medium">Close Won</span>
+                    <span class="tint-error rounded-md border px-2.5 py-1 font-mono font-medium">Close Lost</span>
+                  </div>
+                  <div class="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-2 text-[var(--muted-foreground)] font-mono">
+                    Daily buffer updated: <span class="text-[var(--success)] font-semibold">+$300</span> · back on watch.
+                  </div>
+                </div>
+              `,
+              context: "Trader confirms the actual outcome in one click and gets back to waiting calmly.",
+              system: "Persists TradeOutcome, recalculates HWM/daily buffer, and clears the focal card."
+            }
+          ]
+        },
+        {
+          id: 2,
+          pill: "2. Noise Filter & Micro Downshift",
+          title: "Flow 2 — Quiet Filter, Micro Downshift & Anti-Chase Protection",
+          tag: "Edge Preservation",
+          tagTone: "warning",
+          goal: "Prove FastPath earns its keep on setups it blocks or shrinks — silently filtering traps, downshifting oversized contracts, and locking stale alerts.",
+          activeNodes: ["watching", "pipeline", "veto", "verdict"],
+          activeEdges: [
+            { id: "edge-watching-pipeline", tone: "primary" },
+            { id: "edge-pipeline-veto", tone: "warning" },
+            { id: "edge-veto-watching", tone: "warning" },
+            { id: "edge-pipeline-verdict", tone: "warning" }
+          ],
+          refinements: [
+            "When an alert is quietly vetoed (no chime), should the heartbeat include a compact expandable 'Last veto reason' link to ProofModal so traders build trust in what the system filtered out?",
+            "When an alert expires at 00:00, the Unlock link sits right beside the badge — should clicking Unlock require a brief 'Chasing late fill' confirmation note logged to the outcome audit?"
+          ],
+          frames: [
+            {
+              num: 1,
+              moment: "Choppy Bar Closes · 10:15 ET",
+              wireframe: `
+                <div class="space-y-2.5 text-xs">
+                  <div class="flex items-center justify-between">
+                    <span class="font-mono font-semibold text-[var(--foreground)]">MNQ · 5m Close</span>
+                    <span class="tint-warning rounded-full border px-2 py-0.5 font-medium">Wick Trap Check</span>
+                  </div>
+                  <div class="rounded-md border border-[var(--border)] bg-[var(--card)] p-2">
+                    <svg viewBox="0 0 240 62" class="block w-full h-auto" aria-label="Choppy wick trap candles">
+                      <line x1="10" y1="22" x2="230" y2="22" stroke="var(--warning)" stroke-width="1.3" stroke-dasharray="4 3" />
+                      <line x1="45" y1="8" x2="45" y2="48" stroke="var(--error)" stroke-width="2" />
+                      <rect x="40" y="28" width="10" height="12" rx="1" fill="var(--error)" />
+                      <line x1="95" y1="12" x2="95" y2="52" stroke="var(--success)" stroke-width="2" />
+                      <rect x="90" y="26" width="10" height="14" rx="1" fill="var(--success)" />
+                      <line x1="145" y1="5" x2="145" y2="46" stroke="var(--error)" stroke-width="2" />
+                      <rect x="140" y="26" width="10" height="12" rx="1" fill="var(--error)" />
+                      <text x="165" y="17" font-size="12" font-family="monospace" fill="var(--warning)">Sweep</text>
+                    </svg>
+                  </div>
+                  <div class="text-[var(--muted-foreground)] font-mono">Upper wick rejection above ORB high.</div>
+                </div>
+              `,
+              context: "Market fakes a breakout that would normally tempt an impatient click.",
+              system: "S0 flags breakout candle; S2 vision checks wick proportion and structure."
+            },
+            {
+              num: 2,
+              moment: "Quiet Veto · Zero Interruption",
+              wireframe: `
+                <div class="space-y-2.5 text-xs">
+                  <div class="flex items-center justify-between">
+                    <span class="font-semibold text-[var(--foreground)]">Calm Watch stays active</span>
+                    <span class="tint-warning rounded-full border px-2 py-0.5 font-medium">No Chime</span>
+                  </div>
+                  <div class="rounded-lg border border-[var(--border)] bg-[var(--card)] p-3 space-y-1.5">
+                    <div class="text-[var(--muted-foreground)]">No popup · no Slack ping · no Verdict Card</div>
+                    <div class="font-mono text-[var(--foreground)]">
+                      &quot;10:15 ET: S2 Veto (visual wick trap) — standing pat.&quot;
+                    </div>
+                  </div>
+                  <div class="text-[var(--muted-foreground)]">Counted under S1/S2 Vetoes in EOD analytics.</div>
+                </div>
+              `,
+              context: "Trader stays focused without getting baited by low-quality chop.",
+              system: "Card remains in watching state and updates only the single-line heartbeat."
+            },
+            {
+              num: 3,
+              moment: "Wide-ATR Auto-Downshift · NQ → MNQ",
+              wireframe: `
+                <div class="space-y-2 text-xs">
+                  <div class="tint-warning rounded-md border px-2 py-1 font-mono font-semibold">
+                    DOWNSHIFTED NQ -&gt; MICRO MNQ
+                  </div>
+                  <div class="text-sm font-semibold font-mono text-[var(--foreground)]">Buy 2 MNQ @ 21,480.00</div>
+                  <div class="rounded-lg border border-[var(--border)] bg-[var(--card)] p-2.5 space-y-1 font-mono">
+                    <div class="text-[var(--muted-foreground)]">1 NQ stop risk exceeded $150 cap</div>
+                    <div class="text-[var(--success)]">Sized to 2 MNQ · risk capped at -$140</div>
+                  </div>
+                </div>
+              `,
+              context: "Even on an A-grade setup, volatility spikes shouldn't blow the daily budget.",
+              system: "Risk Engine automatically downshifts mini NQ/ES requests to micro MNQ/MES."
+            },
+            {
+              num: 4,
+              moment: "Risk Skip or Expired Window",
+              wireframe: `
+                <div class="space-y-2 text-xs">
+                  <div class="rounded-lg border border-[var(--border)] bg-[var(--card)] p-2.5 space-y-1">
+                    <div class="font-semibold text-[var(--warning)]">Stand Aside — Risk Guardrail</div>
+                    <div class="font-mono text-[var(--muted-foreground)]">Recommended: 0 contracts (risk &gt; buffer)</div>
+                  </div>
+                  <div class="rounded-lg border border-[var(--border)] bg-[var(--card)] p-2.5 space-y-1.5">
+                    <div class="flex items-center justify-between gap-1">
+                      <span class="tint-error rounded-full border px-2 py-0.5 font-mono">Signal Expired · 00:00</span>
+                      <span class="text-[var(--warning)] underline">Unlock</span>
+                    </div>
+                    <div class="flex gap-1.5 opacity-50">
+                      <span class="rounded border border-[var(--border)] px-2 py-0.5">Copy Disabled</span>
+                      <span class="rounded border border-[var(--border)] px-2 py-0.5">Stage Disabled</span>
+                    </div>
+                  </div>
+                </div>
+              `,
+              context: "If the trader returns late to the desk, FastPath prevents chasing stale fills.",
+              system: "Copy/Stage/Taken buttons lock at 00:00 unless the trader explicitly unlocks."
+            }
+          ]
+        },
+        {
+          id: 3,
+          pill: "3. Multi-Account Prop Fan-Out (1 → N)",
+          title: "Flow 3 — Multi-Account Prop Fan-Out & Anti-Correlation Guard",
+          tag: "Portfolio Scaling",
+          tagTone: "primary",
+          goal: "Evaluate a chart once with AI, then deterministically tailor sizing, downshifts, payout protection, and rotation across N prop accounts at zero extra token cost.",
+          activeNodes: ["watching", "pipeline", "verdict", "hitl"],
+          activeEdges: [
+            { id: "edge-watching-pipeline", tone: "primary" },
+            { id: "edge-pipeline-verdict", tone: "primary" },
+            { id: "edge-verdict-hitl", tone: "success" },
+            { id: "edge-hitl-watching", tone: "primary" }
+          ],
+          refinements: [
+            "Copying brackets across 2+ accounts manually inside a 3-minute entry window is stressful — would a guided 'Step 1 of 2 → Mark Taken & Copy Next' mode feel calmer than showing all 4 full rows at once?",
+            "Should skipped/queued accounts (PAYOUT_READY, QUEUED_ROTATION_GUARD) collapse into a compact summary strip below the actionable rows?"
+          ],
+          frames: [
+            {
+              num: 1,
+              moment: "Portfolio Mode Armed · 4 Accounts",
+              wireframe: `
+                <div class="space-y-2.5 text-xs">
+                  <div class="flex items-center justify-between gap-2 border-b border-[var(--card-border)] pb-2">
+                    <span class="font-semibold text-[var(--foreground)]">Header Pill</span>
+                    <span class="tint-primary rounded-full border px-2.5 py-0.5 font-mono font-medium">Portfolio · 4 accounts</span>
+                  </div>
+                  <div class="rounded-lg border border-[var(--border)] bg-[var(--card)] p-2.5 space-y-1.5 font-mono">
+                    <div class="text-[var(--foreground)]">mode: multi_account_tailored</div>
+                    <div class="text-[var(--muted-foreground)]">Max correlated: 2 setups</div>
+                    <div class="text-[var(--muted-foreground)]">Portfolio cap: $350 / setup</div>
+                  </div>
+                  <div class="text-[var(--muted-foreground)]">Rotation queue ON · Topstep, MFFU, Bulenox, Apex.</div>
+                </div>
+              `,
+              context: "Trader manages four prop evaluations/funded accounts without opening four scanners.",
+              system: "Header switches to compact portfolio badge; routing caps prevent correlated wipeouts."
+            },
+            {
+              num: 2,
+              moment: "Single AI Pass · 0 Extra Tokens",
+              wireframe: `
+                <div class="space-y-2.5 text-xs">
+                  <div class="tint-success rounded-full border px-2.5 py-0.5 font-medium inline-block">
+                    Grade A · MNQ 5m · 10:05 ET
+                  </div>
+                  <div class="rounded-lg border border-[var(--border)] bg-[var(--card)] p-2.5 space-y-1 font-mono">
+                    <div class="font-semibold text-[var(--foreground)]">1 setup → 4 tailored plans</div>
+                    <div class="text-[var(--muted-foreground)]">Long @ 21,450 · Stop 21,425 (100t)</div>
+                    <div class="text-[var(--success)]">0 extra AI tokens spent</div>
+                  </div>
+                  <div class="text-[var(--muted-foreground)]">AccountEvaluator runs deterministic math per stage in milliseconds.</div>
+                </div>
+              `,
+              context: "FastPath treats the market thesis as shared, and risk sizing as strictly per-account.",
+              system: "Pipeline fans one TradeSetup envelope into four TailoredOrderPlan rows."
+            },
+            {
+              num: 3,
+              moment: "MultiAccountMatrix Decisions",
+              wireframe: `
+                <div class="space-y-1.5 text-xs font-mono">
+                  <div class="rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-1.5 flex items-center justify-between gap-1">
+                    <span class="text-[var(--foreground)] font-sans font-medium truncate">Topstep 50K</span>
+                    <span class="tint-success rounded border px-1.5 py-0.5 shrink-0">EXECUTE · 3 MNQ</span>
+                  </div>
+                  <div class="rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-1.5 flex items-center justify-between gap-1">
+                    <span class="text-[var(--foreground)] font-sans font-medium truncate">MFFU 50K</span>
+                    <span class="tint-link rounded border px-1.5 py-0.5 shrink-0">DOWNSIZED · 1 MNQ</span>
+                  </div>
+                  <div class="rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-1.5 flex items-center justify-between gap-1">
+                    <span class="text-[var(--foreground)] font-sans font-medium truncate">Bulenox 50K</span>
+                    <span class="tint-warning rounded border px-1.5 py-0.5 shrink-0">SKIP (Payout)</span>
+                  </div>
+                  <div class="rounded-md border border-[var(--border)] bg-[var(--card)] px-2.5 py-1.5 flex items-center justify-between gap-1">
+                    <span class="text-[var(--foreground)] font-sans font-medium truncate">Apex 50K #4</span>
+                    <span class="tint-primary rounded border px-1.5 py-0.5 shrink-0">QUEUED_ROTATION</span>
+                  </div>
+                </div>
+              `,
+              context: "At a glance, the trader knows exactly which accounts trade, shrink, skip, or rotate.",
+              system: "EVAL_FRESH takes full size; FUNDED_NEAR_FLOOR shields; PAYOUT_READY protects cashout."
+            },
+            {
+              num: 4,
+              moment: "Selective Execution & Row Logging",
+              wireframe: `
+                <div class="space-y-2.5 text-xs">
+                  <div class="rounded-lg border border-[var(--border)] bg-[var(--card)] p-2.5 space-y-2">
+                    <div class="flex items-center justify-between">
+                      <span class="font-semibold text-[var(--foreground)]">Topstep 50K · 3 MNQ</span>
+                      <span class="tint-link rounded border px-1.5 py-0.5 font-mono">OPEN</span>
+                    </div>
+                    <div class="flex flex-wrap gap-1.5">
+                      <span class="tint-success rounded border px-2 py-0.5">Copy</span>
+                      <span class="rounded border border-[var(--border)] px-2 py-0.5 font-mono">Won</span>
+                      <span class="rounded border border-[var(--border)] px-2 py-0.5 font-mono">Lost</span>
+                    </div>
+                  </div>
+                  <div class="rounded-lg border border-[var(--border)] bg-[var(--card)] p-2.5 flex items-center justify-between">
+                    <span class="font-semibold text-[var(--foreground)]">MFFU 50K · 1 MNQ</span>
+                    <span class="text-[var(--muted-foreground)] font-mono">Logged · Skip</span>
+                  </div>
+                </div>
+              `,
+              context: "Trader executes only the two eligible accounts and logs outcomes per row independently.",
+              system: "Each account updates its own daily loss buffer, streak count, and rotation rank."
+            }
+          ]
+        },
+        {
+          id: 4,
+          pill: "4. Protective Lockout (Circuit Breaker)",
+          title: "Flow 4 — Protective Circuit-Breaker Lockout",
+          tag: "Drawdown Defense",
+          tagTone: "error",
+          goal: "Prevent tilt and rule breaches by automatically downshifting as buffer narrows and locking out Live Watch the moment a daily or trailing floor is reached.",
+          activeNodes: ["watching", "pipeline", "locked", "configure", "review"],
+          activeEdges: [
+            { id: "edge-watching-pipeline", tone: "primary" },
+            { id: "edge-pipeline-locked", tone: "error" },
+            { id: "edge-locked-review", tone: "warning" },
+            { id: "edge-locked-configure", tone: "warning" }
+          ],
+          refinements: [
+            "Once locked out, the card offers 'Review Account Rules in Configure' — should changing daily PnL back above zero require a deliberate cool-down step so it never feels like an easy 'bypass lockout' button?",
+            "Would a gentle amber caution state before full lockout (e.g., < 25% daily buffer remaining) help the trader step away early?"
+          ],
+          frames: [
+            {
+              num: 1,
+              moment: "Early Loss · Buffer Tightens",
+              wireframe: `
+                <div class="space-y-2.5 text-xs">
+                  <div class="flex items-center justify-between gap-2 border-b border-[var(--card-border)] pb-2">
+                    <span class="font-semibold text-[var(--foreground)]">Header Pill</span>
+                    <span class="tint-warning rounded-full border px-2.5 py-0.5 font-mono font-medium">Topstep · $120 left</span>
+                  </div>
+                  <div class="rounded-lg border border-[var(--border)] bg-[var(--card)] p-2.5 space-y-1">
+                    <div class="font-medium text-[var(--foreground)]">Auto-sizing tightened</div>
+                    <div class="font-mono text-[var(--muted-foreground)]">Next trade capped to fit $120 remaining</div>
+                  </div>
+                  <div class="text-[var(--muted-foreground)]">Normal routine continues with smaller risk until threshold hits.</div>
+                </div>
+              `,
+              context: "After a rough opening trade, the trader immediately sees how little daily room remains.",
+              system: "AccountState tracks realized_daily_pnl_usd and remaining_daily_loss_usd in real time."
+            },
+            {
+              num: 2,
+              moment: "Second Stop-Out · Floor Hit",
+              wireframe: `
+                <div class="space-y-2.5 text-xs">
+                  <div class="tint-error rounded-lg border p-2.5 space-y-1 font-mono">
+                    <div class="font-semibold">remaining_daily_loss_usd = $0</div>
+                    <div>OR distance_to_drawdown_floor = $0</div>
+                  </div>
+                  <div class="rounded-lg border border-[var(--border)] bg-[var(--card)] p-2.5 space-y-1">
+                    <div class="font-medium text-[var(--foreground)]">Circuit Breaker Tripped</div>
+                    <div class="text-[var(--muted-foreground)]">Session PnL reached RuleProfile guardrail.</div>
+                  </div>
+                  <div class="font-mono text-[var(--error)]">action_status = BLOCKED_BY_RISK_ENGINE</div>
+                </div>
+              `,
+              context: "That second stop hurts — the worst possible moment for a trader to try 'making it back'.",
+              system: "Recommended quantity drops to 0 and ticket staging/drafting is hard-refused."
+            },
+            {
+              num: 3,
+              moment: "Protective Lockout Screen",
+              wireframe: `
+                <div class="space-y-2.5 text-xs text-center rounded-lg border border-[var(--border)] bg-[var(--card)] p-3.5">
+                  <span class="tint-error inline-block rounded-full border px-2.5 py-0.5 font-medium">Protective Lockout</span>
+                  <div class="text-sm font-semibold text-[var(--foreground)]">Daily loss guardrail reached</div>
+                  <div class="text-[var(--muted-foreground)]">Scanning &amp; alerts paused for this session to protect your account buffer.</div>
+                  <div class="pt-1 flex justify-center gap-2">
+                    <span class="tint-error rounded border px-2 py-0.5 font-mono">Locked</span>
+                    <span class="rounded border border-[var(--border)] px-2 py-0.5 text-[var(--muted-foreground)] opacity-60">Pause Disabled</span>
+                  </div>
+                </div>
+              `,
+              context: "No tempting setups, no chimes, and no Resume button fighting the trader's discipline.",
+              system: "card-state-locked replaces Watchman and turns the top bar progress strip red."
+            },
+            {
+              num: 4,
+              moment: "Cool-Down Redirect",
+              wireframe: `
+                <div class="space-y-2.5 text-xs">
+                  <div class="text-[var(--muted-foreground)]">Constructive exits only:</div>
+                  <div class="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-2 font-medium text-[var(--foreground)] flex items-center justify-between">
+                    <span>Open History &amp; Review Trades</span>
+                    <span class="text-[var(--primary)]">→</span>
+                  </div>
+                  <div class="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-2 font-medium text-[var(--foreground)] flex items-center justify-between">
+                    <span>Review Account Rules in Configure</span>
+                    <span class="text-[var(--primary)]">→</span>
+                  </div>
+                  <div class="text-[var(--muted-foreground)]">Protects eval fee and keeps tomorrow tradable.</div>
+                </div>
+              `,
+              context: "Trader steps away, reviews the two losing traces calmly, and ends the session intact.",
+              system: "Session remains logged in HistoryModal for end-of-day calibration review."
+            }
+          ]
+        },
+        {
+          id: 5,
+          pill: "5. Configure, Proof & EOD Review",
+          title: "Flow 5 — Pre-Market Configure, Proof Audit & EOD Review",
+          tag: "Setup & Calibration",
+          tagTone: "link",
+          goal: "Keep rules declarative and credential-free before the bell, give full AI transparency during the session, and close the loop with Brier calibration and CSV exports after 16:45 ET.",
+          activeNodes: ["configure", "review", "verdict"],
+          activeEdges: [
+            { id: "edge-configure-watching", tone: "primary" },
+            { id: "edge-verdict-review", tone: "primary" },
+            { id: "edge-hitl-review", tone: "primary" }
+          ],
+          refinements: [
+            "Logging Won / Lost currently records exact planned entry/exit with 0 slippage & $0 fees — should the EOD HistoryModal let the trader quickly adjust actual fill price/fees so Brier and Net PnL match broker statements?",
+            "AI Provider Routing in Configure references env var names cleanly — would a one-click 'Test Offline / Provider Ready' status pill help verify setup before the 09:30 ET bell?"
+          ],
+          frames: [
+            {
+              num: 1,
+              moment: "Pre-Market Configure · 09:10 ET",
+              wireframe: `
+                <div class="space-y-2 text-xs">
+                  <div class="grid grid-cols-2 gap-1.5 font-mono">
+                    <div class="rounded border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[var(--foreground)]">MNQ · 5m</div>
+                    <div class="rounded border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[var(--foreground)]">15m ORB · &gt;= A</div>
+                  </div>
+                  <div class="rounded-lg border border-[var(--border)] bg-[var(--card)] p-2 space-y-1">
+                    <div class="font-medium text-[var(--foreground)]">RuleProfile YAML Validated</div>
+                    <div class="font-mono text-[var(--muted-foreground)]">Keys &amp; account IDs rejected</div>
+                  </div>
+                  <div class="flex flex-wrap gap-1.5">
+                    <span class="tint-success rounded-full border px-2 py-0.5 font-mono">≈ CAD: ON</span>
+                    <span class="tint-link rounded-full border px-2 py-0.5 font-mono">IBKR Paper · transmit=False</span>
+                  </div>
+                </div>
+              `,
+              context: "Trader sets symbol, pattern, minimum grade, and prop profile once before market open.",
+              system: "StrategyDefinition stays strictly decoupled from AccountRiskProfile YAML."
+            },
+            {
+              num: 2,
+              moment: "Intraday Audit · ProofModal",
+              wireframe: `
+                <div class="space-y-1.5 text-xs font-mono">
+                  <div class="font-sans font-semibold text-[var(--foreground)]">Proof &amp; Audit Trace</div>
+                  <div class="rounded border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[var(--success)]">S0: Deterministic ORB math</div>
+                  <div class="rounded border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[var(--link)]">S1: Probabilities &amp; latency</div>
+                  <div class="rounded border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[var(--warning)]">S2: Chart SHA-256 + verdict</div>
+                  <div class="rounded border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[var(--muted-foreground)]">Sizing: 0 extra AI tokens</div>
+                </div>
+              `,
+              context: "Whenever a call feels surprising, the trader inspects the exact math and annotated chart.",
+              system: "Every recommendation carries a reproducible proof_id and closed-bar table."
+            },
+            {
+              num: 3,
+              moment: "Post-16:45 ET · HistoryModal",
+              wireframe: `
+                <div class="space-y-2 text-xs">
+                  <div class="grid grid-cols-2 gap-1.5 font-mono">
+                    <div class="rounded border border-[var(--border)] bg-[var(--card)] p-1.5">
+                      <div class="font-sans text-[var(--muted-foreground)]">Win Rate</div>
+                      <div class="font-semibold text-[var(--foreground)]">67%</div>
+                    </div>
+                    <div class="rounded border border-[var(--border)] bg-[var(--card)] p-1.5">
+                      <div class="font-sans text-[var(--muted-foreground)]">Avg R</div>
+                      <div class="font-semibold text-[var(--foreground)]">+1.35R</div>
+                    </div>
+                    <div class="rounded border border-[var(--border)] bg-[var(--card)] p-1.5">
+                      <div class="font-sans text-[var(--muted-foreground)]">Net PnL</div>
+                      <div class="font-semibold text-[var(--success)]">+$450</div>
+                    </div>
+                    <div class="rounded border border-[var(--border)] bg-[var(--card)] p-1.5">
+                      <div class="font-sans text-[var(--muted-foreground)]">Brier / Vetoes</div>
+                      <div class="font-semibold text-[var(--link)]">0.162 · 4</div>
+                    </div>
+                  </div>
+                  <div class="text-[var(--muted-foreground)]">Outcome log compares predicted % vs realized win/loss.</div>
+                </div>
+              `,
+              context: "End-of-day check measures whether confidence scores stayed calibrated — not just PnL.",
+              system: "Aggregates win rate, R-multiple, Brier score, and veto counts from SQLite."
+            },
+            {
+              num: 4,
+              moment: "Export & Sanitized Sharing",
+              wireframe: `
+                <div class="space-y-2.5 text-xs">
+                  <div class="rounded-lg border border-[var(--border)] bg-[var(--card)] p-2.5 space-y-1.5">
+                    <div class="flex items-center justify-between">
+                      <span class="font-mono font-semibold text-[var(--foreground)]">fastpath_outcomes.csv</span>
+                      <span class="tint-success rounded border px-1.5 py-0.5">Export CSV</span>
+                    </div>
+                    <div class="text-[var(--muted-foreground)]">Full journal for spreadsheets or review.</div>
+                  </div>
+                  <div class="rounded-lg border border-[var(--border)] bg-[var(--card)] p-2.5 space-y-1">
+                    <div class="font-mono font-semibold text-[var(--foreground)]">sanitizer.py YAML Export</div>
+                    <div class="text-[var(--muted-foreground)]">Strips secrets, balances, IDs &amp; HWM.</div>
+                  </div>
+                </div>
+              `,
+              context: "Trader safely archives results or shares a strategy preset without leaking account data.",
+              system: "PortableStrategyBundle allowlist guarantees zero credential leakage."
+            }
+          ]
+        }
+      ];
+
+      const ALL_NODES = ["configure", "watching", "pipeline", "veto", "verdict", "locked", "hitl", "review"];
+      const ALL_EDGES = [
+        "edge-configure-watching",
+        "edge-watching-pipeline",
+        "edge-pipeline-veto",
+        "edge-veto-watching",
+        "edge-pipeline-verdict",
+        "edge-pipeline-locked",
+        "edge-verdict-hitl",
+        "edge-hitl-review",
+        "edge-locked-review",
+        "edge-locked-configure",
+        "edge-hitl-watching",
+        "edge-verdict-review"
+      ];
+
+      const state = {
+        selectedFlow: 1,
+        viewMode: "single" // "single" | "all"
+      };
+
+      const btnSingle = document.getElementById("btn-mode-single");
+      const btnAll = document.getElementById("btn-mode-all");
+      const btnTheme = document.getElementById("btn-toggle-theme");
+      const tabsEl = document.getElementById("flow-tabs");
+      const containerEl = document.getElementById("storyboards-container");
+
+      function isLightThemeActive() {
+        const root = document.documentElement;
+        if (root.classList.contains("light")) return true;
+        if (root.classList.contains("dark")) return false;
+        return Boolean(
+          window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches
+        );
+      }
+
+      function renderThemeButton() {
+        if (!btnTheme) return;
+        const lightActive = isLightThemeActive();
+        btnTheme.textContent = lightActive ? "Dark Mode" : "Light Mode";
+        btnTheme.setAttribute("aria-pressed", String(lightActive));
+      }
+
+      function toneColor(tone) {
+        if (tone === "success") return "var(--success)";
+        if (tone === "warning") return "var(--warning)";
+        if (tone === "error") return "var(--error)";
+        if (tone === "link") return "var(--link)";
+        return "var(--primary)";
+      }
+
+      function markerUrl(tone) {
+        if (tone === "success") return "url(#arrow-success)";
+        if (tone === "warning") return "url(#arrow-warning)";
+        if (tone === "error") return "url(#arrow-error)";
+        if (tone === "primary") return "url(#arrow-primary)";
+        return "url(#arrow-muted)";
+      }
+
+      function renderToggleButtons() {
+        const isSingle = state.viewMode === "single";
+        btnSingle.setAttribute("aria-pressed", String(isSingle));
+        btnAll.setAttribute("aria-pressed", String(!isSingle));
+        if (isSingle) {
+          btnSingle.style.backgroundColor = "var(--primary)";
+          btnSingle.style.color = "var(--primary-foreground)";
+          btnAll.style.backgroundColor = "transparent";
+          btnAll.style.color = "var(--muted-foreground)";
+        } else {
+          btnAll.style.backgroundColor = "var(--primary)";
+          btnAll.style.color = "var(--primary-foreground)";
+          btnSingle.style.backgroundColor = "transparent";
+          btnSingle.style.color = "var(--muted-foreground)";
+        }
+      }
+
+      function renderTabs() {
+        tabsEl.innerHTML = FLOWS.map((flow) => {
+          const active = state.selectedFlow === flow.id;
+          const style = active
+            ? "background-color: var(--primary); color: var(--primary-foreground); border-color: var(--primary);"
+            : "background-color: var(--card); color: var(--muted-foreground); border-color: var(--border);";
+          return `
+            <button
+              type="button"
+              data-flow-id="${flow.id}"
+              class="tab-pill rounded-full border px-3.5 py-1.5 text-xs font-medium shrink-0"
+              style="${style}"
+              aria-pressed="${active}"
+            >
+              ${flow.pill}
+            </button>
+          `;
+        }).join("");
+
+        tabsEl.querySelectorAll("button[data-flow-id]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.selectedFlow = Number(btn.getAttribute("data-flow-id"));
+            renderAll();
+          });
+        });
+      }
+
+      function renderMapHighlight() {
+        const flow = FLOWS.find((f) => f.id === state.selectedFlow) || FLOWS[0];
+        const edgeMap = new Map(flow.activeEdges.map((e) => [e.id, e.tone]));
+
+        ALL_NODES.forEach((nodeId) => {
+          const g = document.getElementById("node-" + nodeId);
+          if (!g) return;
+          const box = g.querySelector("rect.node-box");
+          const isActive = state.viewMode === "all" || flow.activeNodes.includes(nodeId);
+          g.style.opacity = isActive ? "1" : "0.42";
+          if (box) {
+            if (isActive && state.viewMode === "single") {
+              let stroke = "var(--primary)";
+              if (nodeId === "locked" && flow.id === 4) stroke = "var(--error)";
+              else if (nodeId === "veto" && flow.id === 2) stroke = "var(--warning)";
+              else if ((nodeId === "verdict" || nodeId === "hitl") && flow.id === 1) stroke = "var(--success)";
+              box.setAttribute("stroke", stroke);
+              box.setAttribute("stroke-width", "2.2");
+            } else {
+              box.setAttribute("stroke", "var(--border)");
+              box.setAttribute("stroke-width", "1.5");
+            }
+          }
+        });
+
+        ALL_EDGES.forEach((edgeId) => {
+          const path = document.getElementById(edgeId);
+          if (!path) return;
+          if (state.viewMode === "all") {
+            path.style.opacity = "0.85";
+            path.setAttribute("stroke", "var(--muted-foreground)");
+            path.setAttribute("stroke-width", "1.8");
+            path.setAttribute("marker-end", "url(#arrow-muted)");
+          } else if (edgeMap.has(edgeId)) {
+            const tone = edgeMap.get(edgeId);
+            path.style.opacity = "1";
+            path.setAttribute("stroke", toneColor(tone));
+            path.setAttribute("stroke-width", "2.6");
+            path.setAttribute("marker-end", markerUrl(tone));
+          } else {
+            path.style.opacity = "0.25";
+            path.setAttribute("stroke", "var(--muted-foreground)");
+            path.setAttribute("stroke-width", "1.5");
+            path.setAttribute("marker-end", "url(#arrow-muted)");
+          }
+        });
+
+        const vetoLabel = document.getElementById("label-veto-loop");
+        if (vetoLabel) {
+          vetoLabel.style.opacity = state.viewMode === "all" || flow.id === 2 ? "1" : "0.35";
+        }
+      }
+
+      function renderFlowCard(flow) {
+        const badgeClass =
+          flow.tagTone === "success"
+            ? "tint-success"
+            : flow.tagTone === "warning"
+              ? "tint-warning"
+              : flow.tagTone === "error"
+                ? "tint-error"
+                : flow.tagTone === "link"
+                  ? "tint-link"
+                  : "tint-primary";
+
+        const framesHtml = flow.frames
+          .map(
+            (frame) => `
+              <article class="flex flex-col justify-between rounded-xl border border-[var(--card-border)] bg-[var(--background)] p-3.5 space-y-3 min-w-0">
+                <div class="space-y-2.5 min-w-0">
+                  <div class="flex items-start justify-between gap-2">
+                    <span class="tint-primary inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border font-mono text-xs font-semibold">
+                      ${frame.num}
+                    </span>
+                    <span class="text-xs font-medium text-[var(--foreground)] leading-snug text-right">
+                      ${frame.moment}
+                    </span>
+                  </div>
+                  <div class="wireframe-surface rounded-lg p-3 min-w-0 overflow-hidden">
+                    ${frame.wireframe}
+                  </div>
+                </div>
+                <div class="space-y-1.5 border-t border-[var(--card-border)] pt-2.5 text-xs">
+                  <p class="text-[var(--foreground)] leading-relaxed">
+                    <span class="font-semibold">Trader:</span> ${frame.context}
+                  </p>
+                  <p class="text-[var(--muted-foreground)] leading-relaxed">
+                    <span class="font-semibold text-[var(--foreground)]">System:</span> ${frame.system}
+                  </p>
+                </div>
+              </article>
+            `
+          )
+          .join("");
+
+        const refinementsHtml = flow.refinements
+          .map((q) => `<li class="leading-relaxed">${q}</li>`)
+          .join("");
+
+        return `
+          <section class="rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 sm:p-5 space-y-4">
+            <div class="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--card-border)] pb-3">
+              <div class="space-y-1 min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  <h2 class="text-base font-semibold tracking-tight text-[var(--foreground)]">
+                    ${flow.title}
+                  </h2>
+                  <span class="${badgeClass} rounded-full border px-2.5 py-0.5 text-xs font-medium">
+                    ${flow.tag}
+                  </span>
+                </div>
+                <p class="text-xs sm:text-sm text-[var(--muted-foreground)]">
+                  ${flow.goal}
+                </p>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5">
+              ${framesHtml}
+            </div>
+
+            <div class="tint-warning rounded-lg border px-4 py-3 space-y-1.5 text-xs">
+              <div class="font-semibold uppercase tracking-wide">UX Questions to Refine Together</div>
+              <ul class="list-disc pl-4 space-y-1 text-[var(--foreground)]">
+                ${refinementsHtml}
+              </ul>
+            </div>
+          </section>
+        `;
+      }
+
+      function renderStoryboards() {
+        const visibleFlows =
+          state.viewMode === "all"
+            ? FLOWS
+            : FLOWS.filter((f) => f.id === state.selectedFlow);
+        containerEl.innerHTML = visibleFlows.map(renderFlowCard).join("");
+      }
+
+      function renderAll() {
+        renderToggleButtons();
+        renderThemeButton();
+        renderTabs();
+        renderMapHighlight();
+        renderStoryboards();
+      }
+
+      btnSingle.addEventListener("click", () => {
+        state.viewMode = "single";
+        renderAll();
+      });
+
+      btnAll.addEventListener("click", () => {
+        state.viewMode = "all";
+        renderAll();
+      });
+
+      if (btnTheme) {
+        btnTheme.addEventListener("click", () => {
+          const root = document.documentElement;
+          const nextLight = !isLightThemeActive();
+          root.classList.toggle("light", nextLight);
+          root.classList.toggle("dark", !nextLight);
+          renderThemeButton();
+        });
+      }
+
+      document.querySelectorAll(".flow-node").forEach((node) => {
+        const activate = () => {
+          const target = Number(node.getAttribute("data-target-flow"));
+          if (!Number.isNaN(target)) {
+            state.selectedFlow = target;
+            state.viewMode = "single";
+            renderAll();
+            containerEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          }
+        };
+        node.addEventListener("click", activate);
+        node.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            activate();
+          }
+        });
+      });
+
+      renderAll();
+    })();
+  </script>
+</body>
+</html>
