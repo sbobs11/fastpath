@@ -1,0 +1,1506 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FastPath Strategy &amp; Indicator Visual Atlas</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    :root {
+      --background: #080d17;
+      --card: #0c121e;
+      --content: #111827;
+      --secondary: #1e293b;
+      --secondary-foreground: #e2e8f0;
+      --border: #1e293b;
+      --card-border: #1e293b;
+      --foreground: #f8fafc;
+      --muted-foreground: #94a3b8;
+      --primary: #3b82f6;
+      --primary-foreground: #ffffff;
+      --success: #10b981;
+      --warning: #f59e0b;
+      --error: #f43f5e;
+      --chart-1: #60a5fa;
+      --chart-2: #38bdf8;
+      --chart-5: #c084fc;
+    }
+    :root[data-theme="light"] {
+      --background: #f8fafc;
+      --card: #ffffff;
+      --content: #f1f5f9;
+      --secondary: #e2e8f0;
+      --secondary-foreground: #1e293b;
+      --border: #cbd5e1;
+      --card-border: #e2e8f0;
+      --foreground: #0f172a;
+      --muted-foreground: #475569;
+      --primary: #2563eb;
+      --primary-foreground: #ffffff;
+      --success: #059669;
+      --warning: #d97706;
+      --error: #e11d48;
+      --chart-1: #2563eb;
+      --chart-2: #0284c7;
+      --chart-5: #9333ea;
+    }
+    * { box-sizing: border-box; }
+    .tab-pill {
+      transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+    }
+    .soft-grid {
+      background-image:
+        linear-gradient(to right, color-mix(in srgb, var(--border) 45%, transparent) 1px, transparent 1px),
+        linear-gradient(to bottom, color-mix(in srgb, var(--border) 45%, transparent) 1px, transparent 1px);
+      background-size: 28px 28px;
+    }
+    .badge-success {
+      background-color: color-mix(in srgb, var(--success) 16%, transparent);
+      border: 1px solid color-mix(in srgb, var(--success) 45%, transparent);
+      color: var(--success);
+    }
+    .badge-warning {
+      background-color: color-mix(in srgb, var(--warning) 16%, transparent);
+      border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent);
+      color: var(--warning);
+    }
+    .badge-error {
+      background-color: color-mix(in srgb, var(--error) 16%, transparent);
+      border: 1px solid color-mix(in srgb, var(--error) 45%, transparent);
+      color: var(--error);
+    }
+    .badge-accent {
+      background-color: color-mix(in srgb, var(--chart-1) 14%, transparent);
+      border: 1px solid color-mix(in srgb, var(--chart-1) 42%, transparent);
+      color: var(--foreground);
+    }
+    .badge-muted {
+      background-color: var(--secondary);
+      border: 1px solid var(--border);
+      color: var(--secondary-foreground);
+    }
+    .range-track {
+      accent-color: var(--primary);
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-4 sm:p-6">
+  <div class="max-w-6xl mx-auto space-y-6">
+
+    <!-- Header & Architecture Banner -->
+    <header class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 sm:p-6 soft-grid">
+      <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div class="space-y-2 max-w-3xl">
+          <div class="flex flex-wrap items-center gap-2 text-xs font-medium">
+            <span class="px-2.5 py-0.5 rounded-full badge-accent">FastPath · Rockson Probabilities</span>
+            <span class="px-2.5 py-0.5 rounded-full badge-success">HITL Locked · Non-Executing Drafts Only</span>
+            <span class="px-2.5 py-0.5 rounded-full badge-muted">MNQ 5m Golden Fixtures</span>
+            <button id="theme-toggle" type="button" class="px-2.5 py-0.5 rounded-full badge-muted cursor-pointer font-semibold hover:opacity-85 transition-opacity" aria-label="Toggle light or dark theme">Light Mode</button>
+          </div>
+          <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-[var(--foreground)]">
+            Strategy &amp; Indicator Visual Atlas
+          </h1>
+          <p class="text-sm text-[var(--muted-foreground)] leading-relaxed">
+            Interactive anatomy of every trading strategy baked into FastPath—showing exact
+            <strong class="text-[var(--foreground)]">RVOL</strong> participation thresholds,
+            <strong class="text-[var(--foreground)]">Session VWAP</strong> mechanics,
+            <strong class="text-[var(--foreground)]">15m ORB</strong> boxes,
+            <strong class="text-[var(--foreground)]">Fair Price Anchors</strong>,
+            <strong class="text-[var(--foreground)]">Displacement / BOS</strong> triggers,
+            and <strong class="text-[var(--foreground)]">55% Wick-Trap</strong> vetoes computed from the actual repository test fixtures.
+          </p>
+        </div>
+        <div class="grid grid-cols-3 gap-2.5 shrink-0 text-center">
+          <div class="bg-[var(--content)] border border-[var(--card-border)] rounded-xl px-3 py-2.5">
+            <div class="text-xl font-bold tabular-nums text-[var(--foreground)]">3</div>
+            <div class="text-xs text-[var(--muted-foreground)]">YAML Presets</div>
+          </div>
+          <div class="bg-[var(--content)] border border-[var(--card-border)] rounded-xl px-3 py-2.5">
+            <div class="text-xl font-bold tabular-nums text-[var(--foreground)]">5</div>
+            <div class="text-xs text-[var(--muted-foreground)]">Stage 0 Detectors</div>
+          </div>
+          <div class="bg-[var(--content)] border border-[var(--card-border)] rounded-xl px-3 py-2.5">
+            <div class="text-xl font-bold tabular-nums text-[var(--foreground)]">3</div>
+            <div class="text-xs text-[var(--muted-foreground)]">Pipeline Stages</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Compact 2-Layer Mapping Strip -->
+      <div class="mt-4 pt-4 border-t border-[var(--card-border)] grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+        <div class="bg-[var(--content)] border border-[var(--card-border)] rounded-xl p-3 flex items-start gap-3">
+          <span class="px-2 py-0.5 rounded-md font-mono font-semibold badge-accent shrink-0">Layer 1</span>
+          <div class="space-y-0.5">
+            <div class="font-semibold text-[var(--foreground)]">Portable YAML Strategy Presets (strategies/presets/)</div>
+            <div class="text-[var(--muted-foreground)]">
+              <span class="font-mono text-[var(--foreground)]">orb_breakout</span>,
+              <span class="font-mono text-[var(--foreground)]">vwap_rebound</span>, and
+              <span class="font-mono text-[var(--foreground)]">fair_price_reversion</span> — decoupled from account risk guardrails (<span class="font-mono">personal_compounding</span> vs. <span class="font-mono">prop_firm_50k</span>).
+            </div>
+          </div>
+        </div>
+        <div class="bg-[var(--content)] border border-[var(--card-border)] rounded-xl p-3 flex items-start gap-3">
+          <span class="px-2 py-0.5 rounded-md font-mono font-semibold badge-muted shrink-0">Layer 2</span>
+          <div class="space-y-0.5">
+            <div class="font-semibold text-[var(--foreground)]">Deterministic Bar-Close Detectors (backend/core/patterns.py)</div>
+            <div class="text-[var(--muted-foreground)]">
+              <span class="font-mono text-[var(--foreground)]">orb_15m</span>,
+              <span class="font-mono text-[var(--foreground)]">vwap_reclaim</span>,
+              <span class="font-mono text-[var(--foreground)]">bull_flag</span>,
+              <span class="font-mono text-[var(--foreground)]">opening_drive_bos</span>, and
+              <span class="font-mono text-[var(--foreground)]">fair_price_reversion</span> feed <span class="font-mono">SetupEngine</span>.
+            </div>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Section 1: Interactive Strategy Explorer -->
+    <section class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 sm:p-6 space-y-4">
+      <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+        <div>
+          <h2 class="text-lg font-bold text-[var(--foreground)]">1. Interactive Strategy Explorer</h2>
+          <p class="text-xs text-[var(--muted-foreground)]">
+            Select a strategy detector and toggle between a confirmed setup and its built-in Stage 0/1 veto states.
+          </p>
+        </div>
+        <div id="scenario-status-pill" class="px-3 py-1 rounded-full text-xs font-semibold badge-success self-start sm:self-auto">
+          CONFIRMED · HITL DRAFT
+        </div>
+      </div>
+
+      <!-- Horizontally Scrollable 5-Strategy Tabs -->
+      <div id="strategy-tabs" role="tablist" aria-label="FastPath strategies" class="flex gap-2 overflow-x-auto pb-1"></div>
+
+      <!-- Active Strategy Meta + Scenario Toggle Row -->
+      <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-3 pt-1 border-t border-[var(--card-border)]">
+        <div class="space-y-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <h3 id="strat-title" class="text-base sm:text-lg font-bold text-[var(--foreground)]"></h3>
+            <span id="strat-preset-badge" class="px-2 py-0.5 rounded-md text-xs font-mono badge-muted"></span>
+            <span id="strat-edge-badge" class="px-2 py-0.5 rounded-md text-xs font-medium badge-accent"></span>
+          </div>
+          <p id="strat-subtitle" class="text-xs text-[var(--muted-foreground)] max-w-3xl"></p>
+        </div>
+
+        <!-- 3-State Scenario Segmented Control -->
+        <div class="flex flex-wrap gap-1.5 bg-[var(--content)] border border-[var(--card-border)] rounded-xl p-1 self-start xl:self-auto shrink-0" role="group" aria-label="Setup scenario mode">
+          <button id="scen-confirmed" type="button" data-scenario="confirmed" class="tab-pill px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer">
+            1. Confirmed Setup
+          </button>
+          <button id="scen-wick" type="button" data-scenario="wick_trap" class="tab-pill px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer">
+            2. 55% Wick-Trap Veto
+          </button>
+          <button id="scen-rvol" type="button" data-scenario="low_rvol" class="tab-pill px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer">
+            3. Quiet / Guardrail Veto
+          </button>
+        </div>
+      </div>
+
+      <!-- Chart + Right Rule Anatomy Grid -->
+      <div class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+
+        <!-- Dual-Pane Synchronized Candlestick + RVOL SVG Chart -->
+        <div class="xl:col-span-8 bg-[var(--content)] border border-[var(--card-border)] rounded-xl p-3 space-y-2.5 min-w-0">
+          <!-- Legend -->
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs px-1">
+            <div class="flex flex-wrap items-center gap-3 text-[var(--muted-foreground)]">
+              <span class="flex items-center gap-1.5"><span class="inline-block w-3 h-0.5 rounded bg-[var(--chart-2)]"></span>Session VWAP</span>
+              <span class="flex items-center gap-1.5"><span class="inline-block w-2.5 h-2.5 rounded-sm" style="background-color: color-mix(in srgb, var(--chart-1) 30%, transparent); border: 1px solid var(--chart-1);"></span>Structure Zone</span>
+              <span class="flex items-center gap-1.5"><span class="inline-block w-3 h-0.5 rounded bg-[var(--success)]"></span>TP / Bull</span>
+              <span class="flex items-center gap-1.5"><span class="inline-block w-3 h-0.5 rounded bg-[var(--error)]"></span>SL / Bear</span>
+              <span id="legend-extra" class="flex items-center gap-1.5 hidden"><span class="inline-block w-3 h-0.5 rounded bg-[var(--warning)]"></span><span id="legend-extra-text">Fair Price Anchor</span></span>
+            </div>
+            <span id="chart-fixture-label" class="font-mono text-xs text-[var(--muted-foreground)]"></span>
+          </div>
+
+          <div class="w-full overflow-x-auto">
+            <svg id="strategy-svg" viewBox="0 0 760 420" class="w-full min-w-[660px] block" role="img" aria-label="Annotated candlestick, Session VWAP, and RVOL chart"></svg>
+          </div>
+
+          <!-- Scenario Verdict Banner -->
+          <div id="scenario-banner" class="rounded-lg p-3 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div class="space-y-0.5">
+              <div id="scenario-banner-title" class="font-bold"></div>
+              <div id="scenario-banner-detail" class="opacity-90"></div>
+            </div>
+            <div id="scenario-token-chip" class="font-mono font-semibold px-2.5 py-1 rounded-md shrink-0 self-start sm:self-center"></div>
+          </div>
+        </div>
+
+        <!-- Strategy Metrics & Anatomy Card -->
+        <div class="xl:col-span-4 space-y-3 min-w-0">
+          <!-- KPI Grid -->
+          <div class="grid grid-cols-2 gap-2.5 text-xs">
+            <div class="bg-[var(--content)] border border-[var(--card-border)] rounded-xl p-3">
+              <div class="text-[var(--muted-foreground)]">RVOL Threshold</div>
+              <div id="kpi-rvol" class="text-base font-bold font-mono tabular-nums mt-0.5 text-[var(--foreground)]"></div>
+              <div id="kpi-rvol-sub" class="text-[var(--muted-foreground)] mt-0.5"></div>
+            </div>
+            <div class="bg-[var(--content)] border border-[var(--card-border)] rounded-xl p-3">
+              <div class="text-[var(--muted-foreground)]">VWAP Role</div>
+              <div id="kpi-vwap" class="text-base font-bold mt-0.5 text-[var(--foreground)]"></div>
+              <div id="kpi-vwap-sub" class="text-[var(--muted-foreground)] mt-0.5"></div>
+            </div>
+            <div class="bg-[var(--content)] border border-[var(--card-border)] rounded-xl p-3">
+              <div class="text-[var(--muted-foreground)]">Setup Grade / Prob</div>
+              <div id="kpi-grade" class="text-base font-bold font-mono tabular-nums mt-0.5 text-[var(--foreground)]"></div>
+              <div id="kpi-grade-sub" class="text-[var(--muted-foreground)] mt-0.5"></div>
+            </div>
+            <div class="bg-[var(--content)] border border-[var(--card-border)] rounded-xl p-3">
+              <div class="text-[var(--muted-foreground)]">Stop &amp; Targets</div>
+              <div id="kpi-stop" class="text-base font-bold font-mono tabular-nums mt-0.5 text-[var(--foreground)]"></div>
+              <div id="kpi-stop-sub" class="text-[var(--muted-foreground)] mt-0.5"></div>
+            </div>
+          </div>
+
+          <!-- Entry / Confirmation Rules -->
+          <div class="bg-[var(--content)] border border-[var(--card-border)] rounded-xl p-3.5 space-y-2 text-xs">
+            <div class="font-bold text-[var(--foreground)] flex items-center justify-between">
+              <span>Trigger &amp; Indicator Mechanics</span>
+              <span id="strat-instruments" class="font-mono font-normal text-[var(--muted-foreground)]"></span>
+            </div>
+            <ul id="strat-rules" class="space-y-1.5 text-[var(--muted-foreground)] list-disc pl-4 leading-relaxed"></ul>
+          </div>
+
+          <!-- Invalidation / Veto Rules -->
+          <div class="bg-[var(--content)] border border-[var(--card-border)] rounded-xl p-3.5 space-y-2 text-xs">
+            <div class="font-bold text-[var(--foreground)]">Built-In Vetoes &amp; Invalidations</div>
+            <ul id="strat-vetoes" class="space-y-1.5 text-[var(--muted-foreground)] list-disc pl-4 leading-relaxed"></ul>
+          </div>
+
+          <!-- Strategy-Specific Extra Note (e.g., Consolidation Box Relocation) -->
+          <div id="strat-special-card" class="rounded-xl p-3 text-xs border border-[var(--card-border)] bg-[var(--secondary)] text-[var(--secondary-foreground)] space-y-1">
+            <div id="strat-special-title" class="font-bold text-[var(--foreground)]"></div>
+            <div id="strat-special-body" class="leading-relaxed text-[var(--muted-foreground)]"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3-Stage Pipeline Strip for Current Scenario -->
+      <div class="bg-[var(--content)] border border-[var(--card-border)] rounded-xl p-3.5">
+        <div class="text-xs font-semibold text-[var(--muted-foreground)] mb-2.5">
+          SetupEngine 3-Stage Gate Pipeline (<span class="font-mono">backend/core/setup_engine.py</span>)
+        </div>
+        <div id="pipeline-steps" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs"></div>
+      </div>
+    </section>
+
+    <!-- Section 2: Master Strategy & Indicator Comparison Matrix -->
+    <section class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 sm:p-6 space-y-4">
+      <div>
+        <h2 class="text-lg font-bold text-[var(--foreground)]">2. Master Strategy &amp; Indicator Comparison Matrix</h2>
+        <p class="text-xs text-[var(--muted-foreground)]">
+          Side-by-side breakdown of how each baked-in pattern uses RVOL, Session VWAP, time windows, and stop/target geometry.
+        </p>
+      </div>
+      <div class="w-full overflow-x-auto">
+        <table class="w-full min-w-[780px] text-left border-collapse text-xs">
+          <thead>
+            <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)]">
+              <th class="py-2.5 px-3 font-semibold">Strategy / Pattern ID</th>
+              <th class="py-2.5 px-3 font-semibold">Edge Type</th>
+              <th class="py-2.5 px-3 font-semibold">Min RVOL</th>
+              <th class="py-2.5 px-3 font-semibold">VWAP Role</th>
+              <th class="py-2.5 px-3 font-semibold">Window &amp; Extra Gates</th>
+              <th class="py-2.5 px-3 font-semibold">Stop &amp; Target Geometry</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-[var(--card-border)]">
+            <tr class="hover:bg-[var(--content)] transition-colors">
+              <td class="py-3 px-3">
+                <div class="font-bold text-[var(--foreground)]">15m Opening Range Breakout</div>
+                <div class="font-mono text-[var(--muted-foreground)]">orb_15m · orb_breakout.yaml</div>
+              </td>
+              <td class="py-3 px-3"><span class="px-2 py-0.5 rounded badge-accent">Momentum Expansion</span></td>
+              <td class="py-3 px-3 font-mono font-bold text-[var(--foreground)]">1.30x</td>
+              <td class="py-3 px-3 text-[var(--muted-foreground)]"><strong class="text-[var(--foreground)]">Hard filter:</strong> Long &ge; VWAP; Short &le; VWAP (<span class="font-mono">above</span>)</td>
+              <td class="py-3 px-3 text-[var(--muted-foreground)]">15m ORB box @ <span class="font-mono">rth_open</span>; <span class="font-mono">require_chart_vision: true</span>; wick &lt; 55%</td>
+              <td class="py-3 px-3 text-[var(--muted-foreground)]"><span class="font-mono">max(orb_low, min(orb_mid, C-ATR))</span> · <strong class="text-[var(--foreground)]">1.5R / 2R / 3R</strong></td>
+            </tr>
+            <tr class="hover:bg-[var(--content)] transition-colors">
+              <td class="py-3 px-3">
+                <div class="font-bold text-[var(--foreground)]">VWAP Reclaim / Rebound</div>
+                <div class="font-mono text-[var(--muted-foreground)]">vwap_reclaim · vwap_rebound.yaml</div>
+              </td>
+              <td class="py-3 px-3"><span class="px-2 py-0.5 rounded badge-success">Pullback Reclaim</span></td>
+              <td class="py-3 px-3 font-mono font-bold text-[var(--foreground)]">1.20x <span class="font-normal text-[var(--muted-foreground)]">(1.10x YAML)</span></td>
+              <td class="py-3 px-3 text-[var(--muted-foreground)]"><strong class="text-[var(--foreground)]">Magnet:</strong> Prior 3 bars test VWAP, trigger closes back across (<span class="font-mono">near</span>)</td>
+              <td class="py-3 px-3 text-[var(--muted-foreground)]"><span class="font-mono">rth_open</span>, <span class="font-mono">midday</span>, <span class="font-mono">power_hour</span>; min conf <span class="font-mono">0.70</span>; wick &lt; 55%</td>
+              <td class="py-3 px-3 text-[var(--muted-foreground)]">Pullback extreme &minus; 4 ticks · <strong class="text-[var(--foreground)]">1.5R / 2R / 3R</strong></td>
+            </tr>
+            <tr class="hover:bg-[var(--content)] transition-colors">
+              <td class="py-3 px-3">
+                <div class="font-bold text-[var(--foreground)]">Above-VWAP Bull Flag</div>
+                <div class="font-mono text-[var(--muted-foreground)]">bull_flag · detector only</div>
+              </td>
+              <td class="py-3 px-3"><span class="px-2 py-0.5 rounded badge-accent">Trend Continuation</span></td>
+              <td class="py-3 px-3 font-mono font-bold text-[var(--foreground)]">1.20x</td>
+              <td class="py-3 px-3 text-[var(--muted-foreground)]"><strong class="text-[var(--foreground)]">Floor:</strong> All 3 flag bars hold <span class="font-mono">low &ge; VWAP &minus; 1.0</span></td>
+              <td class="py-3 px-3 text-[var(--muted-foreground)]">Impulse &ge; 8 pts; tight flag &le; 65% of impulse; wick &lt; 55%</td>
+              <td class="py-3 px-3 text-[var(--muted-foreground)]"><span class="font-mono">flag_low &minus; 2 ticks</span> · <strong class="text-[var(--foreground)]">1.5R / 2R / 3R</strong></td>
+            </tr>
+            <tr class="hover:bg-[var(--content)] transition-colors">
+              <td class="py-3 px-3">
+                <div class="font-bold text-[var(--foreground)]">Opening Drive BOS</div>
+                <div class="font-mono text-[var(--muted-foreground)]">opening_drive_bos · JJ Simon family</div>
+              </td>
+              <td class="py-3 px-3"><span class="px-2 py-0.5 rounded badge-warning">Opening Continuation</span></td>
+              <td class="py-3 px-3 font-mono font-bold text-[var(--foreground)]">1.10x</td>
+              <td class="py-3 px-3 text-[var(--muted-foreground)]"><strong class="text-[var(--foreground)]">Context:</strong> Shown for trend bias; anchored to session open bar</td>
+              <td class="py-3 px-3 text-[var(--muted-foreground)]">First <strong>15m</strong> of open only; open body &ge; 45%; disp or BOS &gt; open extreme</td>
+              <td class="py-3 px-3 text-[var(--muted-foreground)]"><strong class="text-[var(--foreground)]">25/38 pt</strong> or <strong class="text-[var(--foreground)]">50/76 pt</strong> bracket (<span class="font-mono">1.52R</span>)</td>
+            </tr>
+            <tr class="hover:bg-[var(--content)] transition-colors">
+              <td class="py-3 px-3">
+                <div class="font-bold text-[var(--foreground)]">Fair Price Anchor Reversion</div>
+                <div class="font-mono text-[var(--muted-foreground)]">fair_price_reversion · .yaml</div>
+              </td>
+              <td class="py-3 px-3"><span class="px-2 py-0.5 rounded badge-warning">Mean Reversion</span></td>
+              <td class="py-3 px-3 font-mono font-bold text-[var(--foreground)]">1.00x</td>
+              <td class="py-3 px-3 text-[var(--muted-foreground)]"><strong class="text-[var(--foreground)]">Replaced (<span class="font-mono">any</span>):</strong> Reverts to Session Fair Price Anchor instead of VWAP</td>
+              <td class="py-3 px-3 text-[var(--muted-foreground)]">Ext &ge; 15 pts; room &ge; 10 pts; post-11 ET needs 2&times;BOS or BOS+disp; eff &ge; 0.26; news veto</td>
+              <td class="py-3 px-3 text-[var(--muted-foreground)]"><strong class="text-[var(--foreground)]">25/38 pt</strong> or <strong class="text-[var(--foreground)]">50/76 pt</strong> bracket (<span class="font-mono">1.52R</span>) toward Anchor</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Section 3: Core Indicator Engines & Volatility Brackets -->
+    <section class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+
+      <!-- Card A: RVOL & VWAP Mechanics -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 space-y-4">
+        <div>
+          <h2 class="text-lg font-bold text-[var(--foreground)]">3. Indicators Under the Hood</h2>
+          <p class="text-xs text-[var(--muted-foreground)]">
+            Pure Python deterministic math executed before any LLM tokens are spent.
+          </p>
+        </div>
+
+        <div class="space-y-3 text-xs">
+          <div class="bg-[var(--content)] border border-[var(--card-border)] rounded-xl p-3.5 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="font-bold text-sm text-[var(--foreground)]">RVOL · Relative Volume</span>
+              <span class="font-mono px-2 py-0.5 rounded badge-muted">compute_rvol()</span>
+            </div>
+            <div class="font-mono bg-[var(--secondary)] border border-[var(--border)] rounded-lg px-3 py-2 text-[var(--foreground)]">
+              RVOL = volume[latest] / mean(volume[0 .. latest-1])
+            </div>
+            <p class="text-[var(--muted-foreground)] leading-relaxed">
+              Compares the trigger bar's volume against the running average of all earlier closed session bars. Quiet consolidation lowers the denominator, so genuine institutional expansion lights up above <span class="font-mono text-[var(--foreground)]">1.2x–1.3x</span>—while low-participation fakeouts short-circuit at Stage 0 (<strong class="text-[var(--foreground)]">0 LLM tokens</strong>).
+            </p>
+          </div>
+
+          <div class="bg-[var(--content)] border border-[var(--card-border)] rounded-xl p-3.5 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="font-bold text-sm text-[var(--foreground)]">Session VWAP · Volume-Weighted Avg Price</span>
+              <span class="font-mono px-2 py-0.5 rounded badge-muted">compute_session_vwap()</span>
+            </div>
+            <div class="font-mono bg-[var(--secondary)] border border-[var(--border)] rounded-lg px-3 py-2 text-[var(--foreground)]">
+              VWAP = &Sigma; (((H + L + C) / 3) &times; V) / &Sigma; V
+            </div>
+            <p class="text-[var(--muted-foreground)] leading-relaxed">
+              FastPath assigns VWAP three distinct roles depending on the strategy:
+              <strong class="text-[var(--foreground)]">Hard directional filter</strong> (<span class="font-mono">orb_15m</span>),
+              <strong class="text-[var(--foreground)]">Pullback magnet</strong> (<span class="font-mono">vwap_reclaim</span>), or
+              <strong class="text-[var(--foreground)]">Dynamic floor</strong> (<span class="font-mono">bull_flag</span>). Fair Price Reversion intentionally uses <span class="font-mono">vwap_relation: "any"</span> and anchors to the session-open price instead.
+            </p>
+          </div>
+
+          <div class="bg-[var(--content)] border border-[var(--card-border)] rounded-xl p-3.5 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="font-bold text-sm text-[var(--foreground)]">ATR-14 &amp; Displacement / Wick Ratios</span>
+              <span class="font-mono px-2 py-0.5 rounded badge-muted">compute_atr()</span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[var(--muted-foreground)]">
+              <div class="bg-[var(--secondary)] border border-[var(--border)] rounded-lg p-2.5">
+                <div class="font-semibold text-[var(--foreground)]">Displacement Candle</div>
+                <div>Trigger body &gt; prior bar body <em>and</em> closes strictly beyond prior bar's high (long) or low (short).</div>
+              </div>
+              <div class="bg-[var(--secondary)] border border-[var(--border)] rounded-lg p-2.5">
+                <div class="font-semibold text-[var(--foreground)]">55% Wick-Trap Filter</div>
+                <div>If opposing rejection wick &ge; 55% of total bar range, Stage 0 rejects the setup as exhaustion.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Card B: Volatility Brackets Visual Scale + Fair Price Guardrails -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 space-y-4">
+        <div>
+          <h2 class="text-lg font-bold text-[var(--foreground)]">4. Volatility Bracket Auto-Scaling</h2>
+          <p class="text-xs text-[var(--muted-foreground)]">
+            JJ Simon's bracket model in <span class="font-mono">resolve_volatility_bracket()</span> preserves a fixed <strong>1.52R</strong> ratio instead of choking stops on wide opening candles.
+          </p>
+        </div>
+
+        <!-- Visual Bracket Scale SVG -->
+        <div class="bg-[var(--content)] border border-[var(--card-border)] rounded-xl p-3 w-full overflow-x-auto">
+          <svg viewBox="0 0 540 215" class="w-full min-w-[440px] block" role="img" aria-label="Comparison of Standard 25/38 and Expanded 50/76 volatility brackets">
+            <!-- Standard Tier -->
+            <text x="16" y="24" font-size="13" font-weight="700" fill="var(--foreground)">Standard Tier (Opening Candle &lt; 25 pts MNQ/NQ · &lt; 6.25 pts MES/ES)</text>
+            <text x="16" y="42" font-size="12" fill="var(--muted-foreground)">Example: fair_price_reversion open range = 18.0 pts &rarr; 25 / 38 pt bracket</text>
+            <!-- SL bar (25 pts) -->
+            <rect x="60" y="54" width="100" height="28" rx="6" fill="var(--error)" fill-opacity="0.18" stroke="var(--error)" stroke-width="1.5" />
+            <text x="110" y="72" font-size="12" font-weight="700" text-anchor="middle" fill="var(--error)">&minus;25 pts (SL)</text>
+            <!-- Entry tick -->
+            <line x1="160" y1="48" x2="160" y2="88" stroke="var(--chart-1)" stroke-width="2.5" />
+            <text x="160" y="102" font-size="12" font-weight="600" text-anchor="middle" fill="var(--foreground)">EN</text>
+            <!-- TP bar (38 pts) -->
+            <rect x="160" y="54" width="152" height="28" rx="6" fill="var(--success)" fill-opacity="0.18" stroke="var(--success)" stroke-width="1.5" />
+            <text x="236" y="72" font-size="12" font-weight="700" text-anchor="middle" fill="var(--success)">+38 pts (1.52R)</text>
+            <text x="324" y="72" font-size="12" fill="var(--muted-foreground)">MES/ES: 6.25 / 9.5</text>
+
+            <!-- Divider -->
+            <line x1="16" y1="118" x2="524" y2="118" stroke="var(--card-border)" stroke-dasharray="4 4" />
+
+            <!-- Expanded Tier -->
+            <text x="16" y="140" font-size="13" font-weight="700" fill="var(--foreground)">Expanded Tier (Opening Candle &ge; 25 pts MNQ/NQ · &ge; 6.25 pts MES/ES)</text>
+            <text x="16" y="158" font-size="12" fill="var(--muted-foreground)">Example: opening_drive_bos open range = 32.0 pts &rarr; 50 / 76 pt bracket</text>
+            <!-- SL bar (50 pts) -->
+            <rect x="16" y="170" width="160" height="28" rx="6" fill="var(--error)" fill-opacity="0.18" stroke="var(--error)" stroke-width="1.5" />
+            <text x="96" y="188" font-size="12" font-weight="700" text-anchor="middle" fill="var(--error)">&minus;50 pts (SL)</text>
+            <!-- Entry tick -->
+            <line x1="176" y1="164" x2="176" y2="204" stroke="var(--chart-1)" stroke-width="2.5" />
+            <text x="176" y="214" font-size="12" font-weight="600" text-anchor="middle" fill="var(--foreground)">EN</text>
+            <!-- TP bar (76 pts) -->
+            <rect x="176" y="170" width="243" height="28" rx="6" fill="var(--success)" fill-opacity="0.18" stroke="var(--success)" stroke-width="1.5" />
+            <text x="298" y="188" font-size="12" font-weight="700" text-anchor="middle" fill="var(--success)">+76 pts (1.52R)</text>
+            <text x="429" y="188" font-size="12" fill="var(--muted-foreground)">MES: 12.5/19</text>
+          </svg>
+        </div>
+
+        <!-- 3 Fair Price Guardrails -->
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+          <div class="bg-[var(--content)] border border-[var(--card-border)] rounded-xl p-3 space-y-1">
+            <div class="font-bold text-[var(--foreground)]">Post-11:00 ET Rule</div>
+            <div class="text-[var(--muted-foreground)]">Midday liquidity drop requires <strong>double-BOS</strong> (or BOS + displacement) to fade back to Fair Price.</div>
+          </div>
+          <div class="bg-[var(--content)] border border-[var(--card-border)] rounded-xl p-3 space-y-1">
+            <div class="font-bold text-[var(--foreground)]">Efficiency &lt; 0.26</div>
+            <div class="text-[var(--muted-foreground)]">Refuses to fade slow, overlapping institutional trend grinds unless both displacement <em>and</em> BOS fire.</div>
+          </div>
+          <div class="bg-[var(--content)] border border-[var(--card-border)] rounded-xl p-3 space-y-1">
+            <div class="font-bold text-[var(--foreground)]">Shock News Veto</div>
+            <div class="text-[var(--muted-foreground)]"><span class="font-mono">unexpected_news_repricing</span> blocks Stage 1 fading because the Fair Price Anchor permanently shifted.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 5: Interactive Quant Bayesian Scorer & R-Distribution Lab -->
+    <section class="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 sm:p-6 space-y-4">
+      <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+        <div>
+          <h2 class="text-lg font-bold text-[var(--foreground)]">5. Interactive Quant Bayesian Scorer &amp; Expected R-Distribution Lab</h2>
+          <p class="text-xs text-[var(--muted-foreground)]">
+            Live simulation of <span class="font-mono">QuantBayesianScorerPlugin</span> (<span class="font-mono">backend/extensions/scorers.py</span>) paired with <span class="font-mono">PayoffDistributionVisualizerPlugin</span> (<span class="font-mono">backend/extensions/visualizers.py</span>) for a Long setup at 2.0R.
+          </p>
+        </div>
+        <label class="text-xs text-[var(--muted-foreground)] flex items-center gap-2">
+          <span>Strategy Preset</span>
+          <select id="sim-preset" class="bg-[var(--content)] border border-[var(--border)] text-[var(--foreground)] rounded-lg px-2.5 py-1.5 text-xs font-mono">
+            <option value="orb_breakout">orb_breakout (RVOL&ge;1.3, VWAP=above)</option>
+            <option value="vwap_rebound">vwap_rebound (RVOL&ge;1.1, VWAP=near)</option>
+            <option value="fair_price_reversion">fair_price_reversion (RVOL&ge;1.0, VWAP=any)</option>
+          </select>
+        </label>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
+        <!-- Sliders -->
+        <div class="lg:col-span-5 space-y-3.5 bg-[var(--content)] border border-[var(--card-border)] rounded-xl p-4 text-xs">
+          <div class="space-y-1.5">
+            <div class="flex justify-between">
+              <label for="sim-rvol" class="font-semibold text-[var(--foreground)]">RVOL (Latest vs. Prior Mean)</label>
+              <span id="sim-rvol-val" class="font-mono font-bold tabular-nums text-[var(--foreground)]">1.65x</span>
+            </div>
+            <input id="sim-rvol" type="range" min="0.5" max="3.0" step="0.05" value="1.65" class="w-full range-track" />
+            <div id="sim-rvol-note" class="text-[var(--muted-foreground)]"></div>
+          </div>
+
+          <div class="space-y-1.5">
+            <div class="flex justify-between">
+              <label for="sim-vwap" class="font-semibold text-[var(--foreground)]">Price vs. Session VWAP (ATR units)</label>
+              <span id="sim-vwap-val" class="font-mono font-bold tabular-nums text-[var(--foreground)]">+0.80 ATR</span>
+            </div>
+            <input id="sim-vwap" type="range" min="-2.5" max="2.5" step="0.1" value="0.8" class="w-full range-track" />
+            <div id="sim-vwap-note" class="text-[var(--muted-foreground)]"></div>
+          </div>
+
+          <div class="space-y-1.5">
+            <div class="flex justify-between">
+              <label for="sim-orb" class="font-semibold text-[var(--foreground)]">ORB Displacement (ATR units)</label>
+              <span id="sim-orb-val" class="font-mono font-bold tabular-nums text-[var(--foreground)]">+0.70 ATR</span>
+            </div>
+            <input id="sim-orb" type="range" min="-1.0" max="2.5" step="0.1" value="0.7" class="w-full range-track" />
+            <div class="text-[var(--muted-foreground)]">Positive = broke past ORB high; negative = still inside range.</div>
+          </div>
+
+          <div id="sim-formula" class="font-mono bg-[var(--secondary)] border border-[var(--border)] rounded-lg p-2.5 text-[var(--foreground)] leading-relaxed"></div>
+        </div>
+
+        <!-- Output Readouts + Expected R Density Chart -->
+        <div class="lg:col-span-7 space-y-3 bg-[var(--content)] border border-[var(--card-border)] rounded-xl p-4">
+          <div class="grid grid-cols-3 gap-2.5 text-center text-xs">
+            <div class="bg-[var(--card)] border border-[var(--card-border)] rounded-xl p-2.5">
+              <div class="text-[var(--muted-foreground)]">Confidence Score</div>
+              <div id="sim-conf" class="text-xl font-bold font-mono tabular-nums text-[var(--foreground)] mt-0.5"></div>
+            </div>
+            <div class="bg-[var(--card)] border border-[var(--card-border)] rounded-xl p-2.5">
+              <div class="text-[var(--muted-foreground)]">Expected Value (2R)</div>
+              <div id="sim-ev" class="text-xl font-bold font-mono tabular-nums mt-0.5"></div>
+            </div>
+            <div class="bg-[var(--card)] border border-[var(--card-border)] rounded-xl p-2.5">
+              <div class="text-[var(--muted-foreground)]">Preset Threshold</div>
+              <div id="sim-gate" class="text-sm font-bold font-mono mt-1.5 px-2 py-0.5 rounded inline-block"></div>
+            </div>
+          </div>
+
+          <div class="w-full overflow-x-auto">
+            <svg id="density-svg" viewBox="0 0 560 190" class="w-full min-w-[440px] block" role="img" aria-label="Expected R-multiple probability density curve"></svg>
+          </div>
+          <div class="text-xs text-[var(--muted-foreground)] flex flex-wrap justify-between gap-2">
+            <span>Distribution model: <span class="font-mono">mu = -1.1 + 2.9 * confidence, sigma = 1.15</span></span>
+            <span>Clamped confidence: <span class="font-mono">[0.05, 0.95]</span></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer class="text-xs text-[var(--muted-foreground)] text-center pb-2">
+      Source of truth: <span class="font-mono">strategies/presets/*.yaml</span> · <span class="font-mono">backend/core/patterns.py</span> · <span class="font-mono">backend/core/setup_engine.py</span> · <span class="font-mono">backend/extensions/scorers.py</span> · <span class="font-mono">backend/extensions/visualizers.py</span>. Human-in-the-loop only — FastPath never executes live orders.
+    </footer>
+  </div>
+
+  <script>
+    // Exact MNQ 5m golden fixture slices verified against backend/core/patterns.py
+    const STRATEGIES = [
+      {
+        id: "orb_15m",
+        tabLabel: "1. ORB 15m",
+        title: "15-Minute Opening Range Breakout (ORB)",
+        presetBadge: "orb_breakout.yaml",
+        edgeBadge: "Momentum Expansion · Long",
+        fixtureLabel: "mnq_5m_orb_clean.json [bars 1–8]",
+        subtitle: "Waits for the first 15 minutes of RTH (3 × 5m bars) to build the Opening Range box, then requires a high-RVOL close outside the box aligned with Session VWAP.",
+        instruments: "MNQ, NQ, SPY, NVDA",
+        minRvol: 1.3,
+        minRvolLabel: "1.30x",
+        minRvolSub: "YAML & Stage 0",
+        vwapRole: "Hard Filter",
+        vwapSub: "Long >= VWAP (above)",
+        grade: "A · 74%",
+        gradeSub: "Stage 0 baseline prob",
+        stopText: "18.5 pts (74t)",
+        stopSub: "1.5R / 2.0R / 3.0R",
+        entry: 21460.0,
+        stop: 21441.5,
+        tp: 21487.75, // 1.5R
+        tp2: 21497.0, // 2.0R
+        tpLabel: "TP1 (1.5R)",
+        direction: "long",
+        orbHigh: 21452.0,
+        orbLow: 21431.0,
+        orbMid: 21441.5,
+        extraLegend: null,
+        specialTitle: "Timeframe Scaling & Chart Vision",
+        specialBody: "On 5m charts the 15m ORB spans 3 bars; on 1m charts it spans 15 bars. orb_breakout.yaml sets require_chart_vision: true so Stage 2 inspects the rendered candlestick PNG for visual traps before emitting a HITL draft.",
+        rules: [
+          "Opening Range box locked from bars 1–3 (09:30–09:45 ET): 21431.00 – 21452.00.",
+          "Bar 8 closes cleanly at 21460.00 above ORB High (21452.00) with Session VWAP below (21448.91).",
+          "Relative Volume hits 1.66x (6,450 vs. 3,886 prior avg), clearing the 1.30x minimum.",
+          "Structural stop anchors at max(orb_low, min(orb_mid, close - max(ATR, 4 ticks))) = 21441.50."
+        ],
+        vetoes: [
+          "Close stays inside 21431–21452 ORB box -> Stage 0 stand-aside.",
+          "Upper rejection wick >= 55% of trigger candle -> Exhaustion wick-trap veto.",
+          "Close below Session VWAP or RVOL < 1.30x -> Quiet/misaligned veto (0 tokens)."
+        ],
+        bars: [
+          { t: "09:30", o: 21434, h: 21446, l: 21431, c: 21442, v: 4200 },
+          { t: "09:35", o: 21442, h: 21450, l: 21437, c: 21439, v: 3600 },
+          { t: "09:40", o: 21439, h: 21452, l: 21438, c: 21449, v: 4100 },
+          { t: "09:45", o: 21449, h: 21451, l: 21441, c: 21444, v: 2900 },
+          { t: "09:50", o: 21444, h: 21453, l: 21443, c: 21452, v: 4400 },
+          { t: "09:55", o: 21452, h: 21456, l: 21448, c: 21455, v: 4900 },
+          { t: "10:00", o: 21455, h: 21457, l: 21449, c: 21451, v: 3100 },
+          { t: "10:05", o: 21451, h: 21461, l: 21450, c: 21460, v: 6450 }
+        ],
+        zone: { type: "orb", fromIdx: 0, toIdx: 2, high: 21452.0, low: 21431.0, mid: 21441.5, label: "15m ORB Box" },
+        wickTrapBar: { t: "10:05", o: 21451, h: 21468, l: 21450, c: 21456, v: 6450, note: "Upper wick = 12/18 pts (67% >= 55%)" },
+        lowRvolBar: { t: "10:05", o: 21451, h: 21461, l: 21450, c: 21460, v: 3000, note: "RVOL = 0.77x < 1.30x minimum (quiet veto)" },
+        lowRvolTitle: "Stage 0 Quiet Veto: Weak Breakout Participation",
+        lowRvolDetail: "Price cleared 21452.00, but volume (3,000) yields RVOL 0.77x below the 1.30x floor—false-breakout risk filtered out before Stage 1/2."
+      },
+      {
+        id: "vwap_reclaim",
+        tabLabel: "2. VWAP Reclaim",
+        title: "Institutional VWAP Rebound / Reclaim",
+        presetBadge: "vwap_rebound.yaml",
+        edgeBadge: "Pullback Reclaim · Long",
+        fixtureLabel: "mnq_5m_vwap_reclaim.json [bars 1–8]",
+        subtitle: "Captures orderly pullbacks into or slightly below Session VWAP where institutions absorb selling, followed by a decisive high-RVOL close back above VWAP.",
+        instruments: "MNQ, MES, QQQ, AAPL",
+        minRvol: 1.2,
+        minRvolLabel: "1.20x",
+        minRvolSub: "1.10x in YAML preset",
+        vwapRole: "Pullback Magnet",
+        vwapSub: "Near -> reclaim cross",
+        grade: "A · 73%",
+        gradeSub: "Stage 0 baseline prob",
+        stopText: "16.0 pts (64t)",
+        stopSub: "1.5R / 2.0R / 3.0R",
+        entry: 21450.0,
+        stop: 21434.0,
+        tp: 21474.0, // 1.5R
+        tp2: 21482.0, // 2.0R
+        tpLabel: "TP1 (1.5R)",
+        direction: "long",
+        orbHigh: 21452.0,
+        orbLow: 21440.0,
+        extraLegend: null,
+        specialTitle: "Full-Day Session Applicability",
+        specialBody: "Unlike ORB (rth_open only), vwap_rebound.yaml runs across rth_open, midday, and power_hour with a stricter min_confidence_score of 0.70 to filter out midday chop around VWAP.",
+        rules: [
+          "Prior 3 bars (09:50–10:00 ET) dip into/below VWAP (21443.98): low <= VWAP + 1.5 and close <= VWAP + 0.5.",
+          "Volume contracts on the pullback (2,800–3,100) showing sellers are not expanding.",
+          "Bar 8 surges back across VWAP to close at 21450.00 on 6,200 volume (RVOL 2.02x >= 1.20x).",
+          "Stop sits 4 ticks (1.00 pt) below the pullback low (21435.00 - 1.00 = 21434.00)."
+        ],
+        vetoes: [
+          "No prior 3-bar dip/test of VWAP -> Not a reclaim setup.",
+          "Upper wick >= 55% of trigger candle -> Failed VWAP reclaim veto.",
+          "Reclaim RVOL < 1.20x -> Low-volume chop around VWAP magnet."
+        ],
+        bars: [
+          { t: "09:30", o: 21444, h: 21450, l: 21440, c: 21447, v: 3400 },
+          { t: "09:35", o: 21447, h: 21452, l: 21442, c: 21445, v: 3200 },
+          { t: "09:40", o: 21445, h: 21449, l: 21441, c: 21446, v: 3100 },
+          { t: "09:45", o: 21446, h: 21450, l: 21442, c: 21444, v: 3000 },
+          { t: "09:50", o: 21444, h: 21447, l: 21439, c: 21441, v: 2900 },
+          { t: "09:55", o: 21441, h: 21443, l: 21436, c: 21438, v: 3100 },
+          { t: "10:00", o: 21438, h: 21441, l: 21435, c: 21439, v: 2800 },
+          { t: "10:05", o: 21439, h: 21451, l: 21438, c: 21450, v: 6200 }
+        ],
+        zone: { type: "pullback", fromIdx: 4, toIdx: 6, high: 21447.0, low: 21435.0, label: "VWAP Dip Zone" },
+        wickTrapBar: { t: "10:05", o: 21439, h: 21457, l: 21438, c: 21445, v: 6200, note: "Upper wick = 12/19 pts (63% >= 55%)" },
+        lowRvolBar: { t: "10:05", o: 21439, h: 21451, l: 21438, c: 21450, v: 2400, note: "RVOL = 0.78x < 1.20x minimum (quiet veto)" },
+        lowRvolTitle: "Stage 0 Quiet Veto: Low-Volume VWAP Cross",
+        lowRvolDetail: "Price crossed back above 21443.98 VWAP, but volume (2,400) equals RVOL 0.78x—insufficient absorption to trust continuation."
+      },
+      {
+        id: "bull_flag",
+        tabLabel: "3. Bull Flag",
+        title: "Above-VWAP Bull Flag Continuation",
+        presetBadge: "patterns.py detector",
+        edgeBadge: "Trend Continuation · Long",
+        fixtureLabel: "mnq_5m_bull_flag.json [bars 1–8]",
+        subtitle: "Follows a sharp +32 pt impulse leg with a tight, low-volume 3-bar flag resting cleanly above Session VWAP, firing on high-RVOL breakout above flag_high.",
+        instruments: "MNQ, NQ, MES, ES",
+        minRvol: 1.2,
+        minRvolLabel: "1.20x",
+        minRvolSub: "Stage 0 detector",
+        vwapRole: "Support Floor",
+        vwapSub: "Flag low >= VWAP-1",
+        grade: "A · 75%",
+        gradeSub: "Stage 0 baseline prob",
+        stopText: "14.5 pts (58t)",
+        stopSub: "1.5R / 2.0R / 3.0R",
+        entry: 21466.0,
+        stop: 21451.5,
+        tp: 21487.75, // 1.5R
+        tp2: 21495.0, // 2.0R
+        tpLabel: "TP1 (1.5R)",
+        direction: "long",
+        orbHigh: 21456.0,
+        orbLow: 21428.0,
+        extraLegend: null,
+        specialTitle: "Volume Dry-Up Signature",
+        specialBody: "Notice how volume drops nearly in half during bars 5–7 (2,200–2,400 vs. 4,100–4,800 during the pole). That orderly contraction keeps the flag tight (9 pts <= 65% of the 32 pt impulse) before bar 8 expands to 6,500 (1.86x).",
+        rules: [
+          "Impulse leg (bars 1–4) gains +32 pts (21430 -> 21462), far above the >= 8.0 pt minimum.",
+          "Tight 3-bar flag (bars 5–7: 21452–21461) stays <= 65% of impulse range (9.0 <= 20.8 pts).",
+          "Every flag bar holds above Session VWAP floor (low >= VWAP - 1.0 pt).",
+          "Bar 8 breaks flag_high (21461.00) closing at 21466.00 with RVOL 1.86x. Stop = flag_low - 2t (21451.50)."
+        ],
+        vetoes: [
+          "Flag range widens beyond 65% of impulse or loses VWAP support -> Stand-aside.",
+          "Upper rejection wick >= 55% above flag_high -> Supply absorption trap.",
+          "Breakout RVOL < 1.20x -> Lacks expanding continuation volume."
+        ],
+        bars: [
+          { t: "09:30", o: 21430, h: 21440, l: 21428, c: 21439, v: 4100 },
+          { t: "09:35", o: 21439, h: 21448, l: 21438, c: 21447, v: 4500 },
+          { t: "09:40", o: 21447, h: 21456, l: 21446, c: 21455, v: 4800 },
+          { t: "09:45", o: 21455, h: 21462, l: 21453, c: 21460, v: 4200 },
+          { t: "09:50", o: 21460, h: 21461, l: 21454, c: 21456, v: 2400 },
+          { t: "09:55", o: 21456, h: 21459, l: 21452, c: 21454, v: 2200 },
+          { t: "10:00", o: 21454, h: 21458, l: 21453, c: 21457, v: 2300 },
+          { t: "10:05", o: 21457, h: 21467, l: 21456, c: 21466, v: 6500 }
+        ],
+        zone: { type: "flag", fromIdx: 4, toIdx: 6, high: 21461.0, low: 21452.0, label: "Tight Flag (9 pt)" },
+        wickTrapBar: { t: "10:05", o: 21457, h: 21474, l: 21456, c: 21462, v: 6500, note: "Upper wick = 12/18 pts (67% >= 55%)" },
+        lowRvolBar: { t: "10:05", o: 21457, h: 21467, l: 21456, c: 21466, v: 2900, note: "RVOL = 0.83x < 1.20x minimum (quiet veto)" },
+        lowRvolTitle: "Stage 0 Quiet Veto: Breakout Lacks Expansion Volume",
+        lowRvolDetail: "Flag high broke cleanly to 21466.00, but volume (2,900) produced RVOL 0.83x < 1.20x—Stage 0 blocks escalation to avoid drifting into supply."
+      },
+      {
+        id: "opening_drive_bos",
+        tabLabel: "4. Opening Drive BOS",
+        title: "Opening Drive Displacement & Volatility Brackets",
+        presetBadge: "JJ Simon family",
+        edgeBadge: "Opening Drive · Long",
+        fixtureLabel: "mnq_5m_opening_drive_high_vol.json [bars 1–3 eval]",
+        subtitle: "Executes strictly inside the first 15 minutes of session open when the opening candle has >= 45% body and bar 3 displaces beyond the open extreme—auto-scaling brackets to 50/76 pts.",
+        instruments: "MNQ, NQ, MES, ES",
+        minRvol: 1.1,
+        minRvolLabel: "1.10x",
+        minRvolSub: "Stage 0 detector",
+        vwapRole: "Trend Context",
+        vwapSub: "Open anchor primary",
+        grade: "A · 74%",
+        gradeSub: "high_volatility regime",
+        stopText: "50.0 pts (200t)",
+        stopSub: "Expanded 50/76 (1.52R)",
+        entry: 21477.0,
+        stop: 21427.0,
+        tp: 21553.0, // +76 pts (1.52R)
+        tpLabel: "TP (+76 pts)",
+        direction: "long",
+        orbHigh: 21479.0,
+        orbLow: 21431.0,
+        fairPriceAnchor: 21431.0,
+        extraLegend: "Fair Price Anchor (21431)",
+        specialTitle: "Auto-Scaled 50/76 pt Volatility Bracket",
+        specialBody: "Opening candle (09:30 ET) ranged 32.0 pts (21431–21463), crossing the 25.0 pt MNQ/NQ threshold. FastPath automatically widens the bracket from 25/38 pts to 50/76 pts (preserving 1.52R) so wide volatility doesn't stop out valid drives. Bars 4–6 are shown faded as post-trigger follow-through context.",
+        rules: [
+          "Opening candle (09:30 ET) body = 29 pts / 32 pt range (90.6% >= 45% decisiveness rule).",
+          "Opening range 32.0 pts >= 25.0 pts -> auto-selects expanded_50_76 bracket (SL 50 / TP 76).",
+          "Bar 3 (09:40 ET, within 15m window) prints a Displacement Candle (body 12 > prev 5) closing above open_high (21463).",
+          "RVOL = 1.28x (7,400 vs. 5,800 avg) clears the 1.10x floor."
+        ],
+        vetoes: [
+          "Elapsed time > 15m from session open -> Continuation window expired.",
+          "Indecisive opening candle (body < 45% of range) or opposing wick >= 55%.",
+          "Lacks displacement/BOS close beyond opening bar extreme or RVOL < 1.10x."
+        ],
+        bars: [
+          { t: "09:30", o: 21431, h: 21463, l: 21431, c: 21460, v: 6200 },
+          { t: "09:35", o: 21460, h: 21468, l: 21457, c: 21465, v: 5400 },
+          { t: "09:40", o: 21465, h: 21479, l: 21464, c: 21477, v: 7400 },
+          { t: "09:45*", o: 21477, h: 21484, l: 21474, c: 21481, v: 5600, faded: true },
+          { t: "09:50*", o: 21481, h: 21488, l: 21478, c: 21485, v: 5100, faded: true },
+          { t: "09:55*", o: 21485, h: 21492, l: 21482, c: 21490, v: 4900, faded: true }
+        ],
+        triggerIdx: 2,
+        zone: { type: "open_drive", fromIdx: 0, toIdx: 0, high: 21463.0, low: 21431.0, label: "32pt Open (50/76)" },
+        wickTrapBar: { t: "09:40", o: 21465, h: 21494, l: 21464, c: 21474, v: 7400, note: "Upper wick = 20/30 pts (67% >= 55%)" },
+        lowRvolBar: { t: "09:40", o: 21465, h: 21479, l: 21464, c: 21477, v: 4100, note: "RVOL = 0.71x < 1.10x minimum (quiet veto)" },
+        lowRvolTitle: "Stage 0 Quiet Veto: Thin Opening-Drive Volume",
+        lowRvolDetail: "Displacement broke above the opening high within 15m, but volume dropped to 4,100 (RVOL 0.71x < 1.10x)—heightened reversal risk."
+      },
+      {
+        id: "fair_price_reversion",
+        tabLabel: "5. Fair Price Reversion",
+        title: "Fair Price Anchor Mean-Reversion & Displacement BOS",
+        presetBadge: "fair_price_reversion.yaml",
+        edgeBadge: "Mean Reversion · Short",
+        fixtureLabel: "mnq_5m_fair_price_reversion.json [bars 1–8]",
+        subtitle: "Anchors on session open (or pre-news body / relocated balance box). After an unfair >= 15 pt extension, waits for a displacement candle and prominent 3-bar pivot BOS to revert home.",
+        instruments: "MNQ, NQ, MES, ES",
+        minRvol: 1.0,
+        minRvolLabel: "1.00x",
+        minRvolSub: "YAML & Stage 0",
+        vwapRole: "Any (Anchor Used)",
+        vwapSub: "FP replaces VWAP",
+        grade: "A+ · 78%",
+        gradeSub: "Disp + BOS confluence",
+        stopText: "25.0 pts (100t)",
+        stopSub: "Standard 25/38 (1.52R)",
+        entry: 21456.0,
+        stop: 21481.0,
+        tp: 21418.0, // -38 pts (1.52R)
+        tpLabel: "TP (-38 pts)",
+        direction: "short",
+        orbHigh: 21466.0,
+        orbLow: 21426.0,
+        fairPriceAnchor: 21430.0,
+        bosPivotPrice: 21460.0,
+        extraLegend: "Fair Price Anchor & BOS Pivot",
+        specialTitle: "Dynamic Relocation & Midday Guardrails",
+        specialBody: "When price pauses in a tight 4–6 bar horizontal consolidation box >= 15 pts from the open, FastPath relocates the Fair Price Anchor to the box midpoint. Notice Session VWAP sits near 21458.85 (ignored via vwap_relation: any) while the trade targets Fair Price 21430.00. Past 11:00 ET, a double-BOS (or BOS + displacement) is required.",
+        rules: [
+          "Session opens at Fair Price Anchor 21430.00 (open range 18.0 pts < 25 pts -> 25/38 standard bracket).",
+          "Price extends unfairly +44.0 pts upward to 21474.00 (>= 15.0 pt MNQ/NQ threshold), efficiency 0.48 >= 0.26.",
+          "Bar 6 forms a prominent 3-bar swing pivot low at 21460.00 (8.0 pt prominence).",
+          "Bar 8 prints a Bearish Displacement Candle closing at 21456.00 < 21460.00 (BOS=1, disp=True, RVOL 1.47x) with 26.0 pts room back to Fair Price."
+        ],
+        vetoes: [
+          "Low extension efficiency (< 0.26) -> Refuses to fade orderly trend grinds.",
+          "Post-11:00 ET without double-BOS (or BOS + displacement) -> Midday veto.",
+          "unexpected_news_repricing=True -> Stage 1 shock news-drift veto blocks fade."
+        ],
+        bars: [
+          { t: "09:30", o: 21430, h: 21444, l: 21426, c: 21440, v: 4200 },
+          { t: "09:35", o: 21440, h: 21456, l: 21439, c: 21454, v: 3900 },
+          { t: "09:40", o: 21454, h: 21466, l: 21453, c: 21464, v: 4100 },
+          { t: "09:45", o: 21464, h: 21472, l: 21460, c: 21469, v: 4400 },
+          { t: "09:50", o: 21469, h: 21474, l: 21461, c: 21471, v: 3800 },
+          { t: "09:55", o: 21471, h: 21473, l: 21460, c: 21463, v: 3700 },
+          { t: "10:00", o: 21463, h: 21468, l: 21462, c: 21465, v: 3600 },
+          { t: "10:05", o: 21465, h: 21466, l: 21455, c: 21456, v: 5800 }
+        ],
+        zone: { type: "extension", fromIdx: 3, toIdx: 5, high: 21474.0, low: 21460.0, label: "+44pt Unfair Ext" },
+        wickTrapBar: { t: "10:05", o: 21465, h: 21466, l: 21446, c: 21459, v: 5800, note: "Lower opposing wick = 13/20 pts (65% >= 55%)" },
+        lowRvolBar: { t: "10:05", o: 21465, h: 21466, l: 21455, c: 21456, v: 2600, note: "RVOL = 0.66x < 1.00x minimum (quiet veto)" },
+        lowRvolTitle: "Stage 0 Guardrail Veto: Weak Reversion / Post-11 ET Rule",
+        lowRvolDetail: "Reversion lacks volume confirmation (RVOL 0.66x < 1.00x). In addition, Fair Price Reversion blocks fades when efficiency < 0.26, on shock news repricing, or past 11:00 ET without double-BOS."
+      }
+    ];
+
+    let activeStrategyIdx = 0;
+    let activeScenario = "confirmed";
+
+    function el(tag, attrs = {}, text = "") {
+      const node = document.createElement(tag);
+      for (const [k, v] of Object.entries(attrs)) {
+        node.setAttribute(k, v);
+      }
+      if (text) node.textContent = text;
+      return node;
+    }
+
+    function svgEl(tag, attrs = {}, text = "") {
+      const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+      for (const [k, v] of Object.entries(attrs)) {
+        node.setAttribute(k, String(v));
+      }
+      if (text) node.textContent = text;
+      return node;
+    }
+
+    function computeCumVwap(bars) {
+      let num = 0;
+      let den = 0;
+      return bars.map((b) => {
+        num += ((b.h + b.l + b.c) / 3) * b.v;
+        den += b.v;
+        return den > 0 ? num / den : b.c;
+      });
+    }
+
+    function renderTabs() {
+      const wrap = document.getElementById("strategy-tabs");
+      wrap.innerHTML = "";
+      STRATEGIES.forEach((s, idx) => {
+        const isActive = idx === activeStrategyIdx;
+        const btn = el("button", {
+          type: "button",
+          role: "tab",
+          "aria-selected": String(isActive),
+          id: `tab-${s.id}`,
+          class: `tab-pill px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap cursor-pointer border ${
+            isActive
+              ? "bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]"
+              : "bg-[var(--content)] text-[var(--muted-foreground)] border-[var(--card-border)] hover:text-[var(--foreground)]"
+          }`
+        }, s.tabLabel);
+        btn.addEventListener("click", () => {
+          activeStrategyIdx = idx;
+          renderAll();
+        });
+        wrap.appendChild(btn);
+      });
+    }
+
+    function renderScenarioButtons() {
+      ["confirmed", "wick_trap", "low_rvol"].forEach((mode) => {
+        const id = mode === "confirmed" ? "scen-confirmed" : mode === "wick_trap" ? "scen-wick" : "scen-rvol";
+        const btn = document.getElementById(id);
+        const isActive = activeScenario === mode;
+        if (isActive) {
+          btn.className = "tab-pill px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer " +
+            (mode === "confirmed"
+              ? "bg-[var(--success)] text-[var(--primary-foreground)]"
+              : mode === "wick_trap"
+                ? "bg-[var(--error)] text-[var(--primary-foreground)]"
+                : "bg-[var(--warning)] text-[var(--primary-foreground)]");
+        } else {
+          btn.className = "tab-pill px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer text-[var(--muted-foreground)] hover:text-[var(--foreground)]";
+        }
+      });
+    }
+
+    function renderChart(strat) {
+      const svg = document.getElementById("strategy-svg");
+      svg.innerHTML = "";
+
+      const triggerIdx = strat.triggerIdx !== undefined ? strat.triggerIdx : strat.bars.length - 1;
+      const bars = strat.bars.map((b, i) => {
+        if (i !== triggerIdx) return { ...b };
+        if (activeScenario === "wick_trap") return { ...strat.wickTrapBar };
+        if (activeScenario === "low_rvol") return { ...strat.lowRvolBar };
+        return { ...b };
+      });
+
+      const evalBars = bars.slice(0, triggerIdx + 1);
+      const priorMeanVol = evalBars.slice(0, -1).reduce((acc, b) => acc + b.v, 0) / Math.max(1, evalBars.length - 1);
+      const triggerRvol = evalBars[evalBars.length - 1].v / Math.max(1, priorMeanVol);
+      const vwaps = computeCumVwap(bars);
+
+      // Layout constants
+      const W = 760;
+      const padL = 18;
+      const padR = 148;
+      const plotW = W - padL - padR; // 594
+      const priceTop = 26;
+      const priceH = 248; // 26..274
+      const volTop = 304;
+      const volH = 84;    // 304..388
+      const rightX = W - padR;
+
+      // Price scale (include candles + key levels, keep TP visible for reasonable ranges or clamp label)
+      const scalePrices = [];
+      bars.forEach((b) => scalePrices.push(b.h, b.l));
+      if (strat.fairPriceAnchor !== undefined) scalePrices.push(strat.fairPriceAnchor);
+      if (strat.bosPivotPrice !== undefined) scalePrices.push(strat.bosPivotPrice);
+      if (strat.orbHigh !== undefined) scalePrices.push(strat.orbHigh, strat.orbLow);
+      if (activeScenario === "confirmed") {
+        scalePrices.push(strat.entry, strat.stop);
+        // Include TP if it fits cleanly without crushing candlesticks (opening_drive 76pt is shown as edge arrow badge if huge)
+        const rawSpan = Math.max(...scalePrices) - Math.min(...scalePrices);
+        if (Math.abs(strat.tp - strat.entry) <= rawSpan * 0.95) {
+          scalePrices.push(strat.tp);
+        }
+      }
+
+      let minP = Math.min(...scalePrices);
+      let maxP = Math.max(...scalePrices);
+      const padP = Math.max((maxP - minP) * 0.11, 2.5);
+      minP -= padP;
+      maxP += padP;
+      const yOf = (p) => {
+        const clamped = Math.max(minP, Math.min(maxP, p));
+        return priceTop + ((maxP - clamped) / Math.max(1, maxP - minP)) * priceH;
+      };
+
+      const step = plotW / bars.length;
+      const xOf = (i) => padL + i * step + step * 0.5;
+
+      // Pane backgrounds
+      svg.appendChild(svgEl("rect", {
+        x: padL, y: priceTop, width: plotW, height: priceH, rx: 8,
+        fill: "var(--card)", stroke: "var(--card-border)", "stroke-width": 1
+      }));
+      svg.appendChild(svgEl("rect", {
+        x: padL, y: volTop, width: plotW, height: volH, rx: 8,
+        fill: "var(--card)", stroke: "var(--card-border)", "stroke-width": 1
+      }));
+
+      // Pane headers
+      svg.appendChild(svgEl("text", { x: padL + 8, y: 17, "font-size": 12, "font-weight": 600, fill: "var(--muted-foreground)" }, "PRICE ACTION · MNQ 5m + SESSION VWAP"));
+      svg.appendChild(svgEl("text", { x: padL + 8, y: 296, "font-size": 12, "font-weight": 600, fill: "var(--muted-foreground)" }, `VOLUME / RVOL (prior avg = ${Math.round(priorMeanVol).toLocaleString()} · min ${strat.minRvol.toFixed(2)}x)`));
+
+      // Horizontal price grid lines
+      for (let g = 1; g <= 3; g++) {
+        const gy = priceTop + (priceH * g) / 4;
+        const pVal = maxP - ((maxP - minP) * g) / 4;
+        svg.appendChild(svgEl("line", {
+          x1: padL, y1: gy, x2: rightX, y2: gy,
+          stroke: "var(--card-border)", "stroke-dasharray": "3 5", "stroke-width": 1
+        }));
+        svg.appendChild(svgEl("text", {
+          x: rightX + 8, y: gy + 4, "font-size": 12, fill: "var(--muted-foreground)", "font-family": "ui-monospace, monospace"
+        }, pVal.toFixed(0)));
+      }
+
+      // Structure zone highlight
+      if (strat.zone) {
+        const zx0 = padL + strat.zone.fromIdx * step + 4;
+        const zx1 = padL + (strat.zone.toIdx + 1) * step - 4;
+        const zy0 = yOf(strat.zone.high);
+        const zy1 = yOf(strat.zone.low);
+        svg.appendChild(svgEl("rect", {
+          x: zx0, y: zy0, width: Math.max(20, zx1 - zx0), height: Math.max(12, zy1 - zy0), rx: 4,
+          fill: "var(--chart-1)", "fill-opacity": 0.14, stroke: "var(--chart-1)", "stroke-dasharray": "4 3", "stroke-width": 1.2
+        }));
+        const labelX = (zx0 + zx1) / 2;
+        const labelY = Math.max(priceTop + 15, zy0 - 6);
+        svg.appendChild(svgEl("text", {
+          x: labelX, y: labelY, "font-size": 12, "font-weight": 700, "text-anchor": "middle", fill: "var(--chart-1)"
+        }, strat.zone.label));
+      }
+
+      // Fair Price Anchor line (for opening_drive_bos & fair_price_reversion)
+      if (strat.fairPriceAnchor !== undefined) {
+        const fpy = yOf(strat.fairPriceAnchor);
+        svg.appendChild(svgEl("line", {
+          x1: padL, y1: fpy, x2: rightX, y2: fpy,
+          stroke: "var(--warning)", "stroke-width": 2, "stroke-dasharray": "6 4"
+        }));
+        svg.appendChild(svgEl("text", {
+          x: padL + 10, y: fpy - 6, "font-size": 12, "font-weight": 700, fill: "var(--warning)"
+        }, `Fair Price Anchor ${strat.fairPriceAnchor.toFixed(0)}`));
+      }
+
+      // BOS Pivot line
+      if (strat.bosPivotPrice !== undefined) {
+        const by = yOf(strat.bosPivotPrice);
+        svg.appendChild(svgEl("line", {
+          x1: xOf(4), y1: by, x2: rightX, y2: by,
+          stroke: "var(--chart-5)", "stroke-width": 1.8, "stroke-dasharray": "5 3"
+        }));
+        svg.appendChild(svgEl("text", {
+          x: xOf(4), y: by + 14, "font-size": 12, "font-weight": 700, fill: "var(--chart-5)"
+        }, `BOS Pivot ${strat.bosPivotPrice.toFixed(0)}`));
+      }
+
+      // ORB High dashed reference line (for orb_15m)
+      if (strat.id === "orb_15m") {
+        const ohy = yOf(strat.orbHigh);
+        svg.appendChild(svgEl("line", {
+          x1: padL, y1: ohy, x2: rightX, y2: ohy,
+          stroke: "var(--chart-1)", "stroke-width": 1.3, "stroke-dasharray": "4 4"
+        }));
+      }
+
+      // Session VWAP polyline
+      const vwapPts = vwaps.map((v, i) => `${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`).join(" ");
+      svg.appendChild(svgEl("polyline", {
+        points: vwapPts, fill: "none", stroke: "var(--chart-2)", "stroke-width": 2.4, "stroke-linejoin": "round", "stroke-linecap": "round"
+      }));
+
+      // Candlesticks
+      const candleW = Math.min(28, Math.max(14, step * 0.44));
+      bars.forEach((b, i) => {
+        const cx = xOf(i);
+        const isBull = b.c >= b.o;
+        const isTrigger = i === triggerIdx;
+        let color = isBull ? "var(--success)" : "var(--error)";
+        if (isTrigger && activeScenario !== "confirmed") {
+          color = activeScenario === "wick_trap" ? "var(--error)" : "var(--warning)";
+        }
+        const opacity = b.faded ? 0.42 : 1;
+
+        // Highlight halo behind trigger bar
+        if (isTrigger) {
+          svg.appendChild(svgEl("rect", {
+            x: cx - candleW * 0.85, y: priceTop + 2, width: candleW * 1.7, height: priceH - 4, rx: 5,
+            fill: color, "fill-opacity": activeScenario === "confirmed" ? 0.08 : 0.14
+          }));
+        }
+
+        // Wick
+        svg.appendChild(svgEl("line", {
+          x1: cx, y1: yOf(b.h), x2: cx, y2: yOf(b.l),
+          stroke: color, "stroke-width": isTrigger ? 2.4 : 1.8, opacity
+        }));
+
+        // Body
+        const yO = yOf(b.o);
+        const yC = yOf(b.c);
+        const top = Math.min(yO, yC);
+        const h = Math.max(3, Math.abs(yC - yO));
+        svg.appendChild(svgEl("rect", {
+          x: cx - candleW / 2, y: top, width: candleW, height: h, rx: 2,
+          fill: color, opacity
+        }));
+
+        // Timestamp label under volume pane
+        svg.appendChild(svgEl("text", {
+          x: cx, y: 408, "font-size": 12, "text-anchor": "middle",
+          "font-weight": isTrigger ? 700 : 400,
+          fill: isTrigger ? "var(--foreground)" : "var(--muted-foreground)"
+        }, b.t));
+
+        // Callout annotation on trigger bar in veto modes
+        if (isTrigger && activeScenario === "wick_trap") {
+          const isShort = strat.direction === "short";
+          const wy = isShort ? yOf(b.l) + 16 : yOf(b.h) - 8;
+          const clampedWy = Math.max(priceTop + 16, Math.min(priceTop + priceH - 10, wy));
+          svg.appendChild(svgEl("rect", {
+            x: Math.min(rightX - 244, Math.max(padL + 6, cx - 122)), y: clampedWy - 13, width: 244, height: 19, rx: 4,
+            fill: "var(--error)", "fill-opacity": 0.92
+          }));
+          svg.appendChild(svgEl("text", {
+            x: Math.min(rightX - 122, Math.max(padL + 128, cx)), y: clampedWy + 1, "font-size": 12, "font-weight": 700, "text-anchor": "middle", fill: "var(--primary-foreground)"
+          }, strat.wickTrapBar.note.replace(" >= 55%", "")));
+        }
+      });
+
+      // Trigger badge above candle in confirmed mode
+      if (activeScenario === "confirmed") {
+        const tb = bars[triggerIdx];
+        const cx = xOf(triggerIdx);
+        const by = Math.max(priceTop + 20, yOf(tb.h) - 10);
+        const badgeTxt = strat.direction === "short" ? "BOS + DISP ▼" : "TRIGGER ▲";
+        svg.appendChild(svgEl("text", {
+          x: cx, y: by, "font-size": 12, "font-weight": 700, "text-anchor": "middle", fill: "var(--foreground)"
+        }, badgeTxt));
+      }
+
+      // Bracket annotation lines + de-overlapped right-margin tags
+      const rawTags = [
+        { p: vwaps[vwaps.length - 1], txt: `VWAP ${vwaps[vwaps.length - 1].toFixed(0)}`, color: "var(--chart-2)", drawLine: false }
+      ];
+      if (activeScenario === "confirmed") {
+        const tpFits = strat.tp >= minP && strat.tp <= maxP;
+        rawTags.push(
+          { p: strat.entry, txt: `EN ${strat.entry.toFixed(0)}`, color: "var(--chart-1)", drawLine: true, dash: "4 3" },
+          { p: strat.stop, txt: `SL ${strat.stop.toFixed(0)}`, color: "var(--error)", drawLine: true, dash: "5 4" }
+        );
+        if (tpFits) {
+          rawTags.push({ p: strat.tp, txt: `TP ${strat.tp.toFixed(0)}`, color: "var(--success)", drawLine: true, dash: "5 4" });
+        } else {
+          // Draw indicator arrow pill at top edge for expanded 76pt target
+          const edgeY = strat.direction === "short" ? priceTop + priceH - 12 : priceTop + 14;
+          svg.appendChild(svgEl("rect", {
+            x: rightX + 6, y: edgeY - 11, width: 136, height: 21, rx: 5,
+            fill: "var(--success)", "fill-opacity": 0.18, stroke: "var(--success)", "stroke-width": 1.2
+          }));
+          svg.appendChild(svgEl("text", {
+            x: rightX + 74, y: edgeY + 4, "font-size": 12, "font-weight": 700, "text-anchor": "middle", fill: "var(--success)"
+          }, `TP ${strat.tp.toFixed(0)} ↑`));
+        }
+      }
+
+      // Draw horizontal lines first
+      rawTags.forEach((tag) => {
+        if (tag.drawLine) {
+          const ty = yOf(tag.p);
+          svg.appendChild(svgEl("line", {
+            x1: padL, y1: ty, x2: rightX, y2: ty,
+            stroke: tag.color, "stroke-width": 1.6, "stroke-dasharray": tag.dash
+          }));
+        }
+      });
+
+      // De-overlap right-margin labels (min 22px apart)
+      const placedTags = rawTags
+        .map((t) => ({ ...t, y: yOf(t.p) }))
+        .sort((a, b) => a.y - b.y);
+      for (let i = 1; i < placedTags.length; i++) {
+        if (placedTags[i].y - placedTags[i - 1].y < 23) {
+          placedTags[i].y = placedTags[i - 1].y + 23;
+        }
+      }
+      // Pull up if overflowing bottom of price pane
+      for (let i = placedTags.length - 1; i >= 0; i--) {
+        const limit = priceTop + priceH - 10;
+        if (placedTags[i].y > limit) {
+          placedTags[i].y = limit;
+          if (i > 0 && placedTags[i].y - placedTags[i - 1].y < 23) {
+            placedTags[i - 1].y = placedTags[i].y - 23;
+          }
+        }
+      }
+      placedTags.forEach((t) => {
+        svg.appendChild(svgEl("rect", {
+          x: rightX + 6, y: t.y - 11, width: 136, height: 20, rx: 4,
+          fill: t.color, "fill-opacity": 0.16, stroke: t.color, "stroke-width": 1
+        }));
+        svg.appendChild(svgEl("text", {
+          x: rightX + 12, y: t.y + 3, "font-size": 12, "font-weight": 700, fill: t.color, "font-family": "ui-monospace, monospace"
+        }, t.txt));
+      });
+
+      // Volume / RVOL pane
+      const thresholdVol = priorMeanVol * strat.minRvol;
+      const maxVol = Math.max(...bars.map((b) => b.v), thresholdVol * 1.18);
+      const vyOf = (v) => volTop + volH - (v / maxVol) * (volH - 12) - 2;
+
+      const barW = Math.min(30, Math.max(16, step * 0.48));
+      bars.forEach((b, i) => {
+        const cx = xOf(i);
+        const isTrigger = i === triggerIdx;
+        const yTop = vyOf(b.v);
+        const bh = Math.max(3, volTop + volH - 2 - yTop);
+        let fill = "var(--muted-foreground)";
+        let fillOp = b.faded ? 0.25 : 0.45;
+        if (isTrigger) {
+          fill = b.v >= thresholdVol ? "var(--success)" : "var(--warning)";
+          fillOp = 0.88;
+        }
+        svg.appendChild(svgEl("rect", {
+          x: cx - barW / 2, y: yTop, width: barW, height: bh, rx: 3,
+          fill, "fill-opacity": fillOp
+        }));
+      });
+
+      // Dashed min_rvol threshold line
+      const thY = vyOf(thresholdVol);
+      svg.appendChild(svgEl("line", {
+        x1: padL, y1: thY, x2: rightX, y2: thY,
+        stroke: "var(--warning)", "stroke-width": 1.8, "stroke-dasharray": "6 4"
+      }));
+      svg.appendChild(svgEl("text", {
+        x: rightX + 8, y: Math.min(volTop + volH - 6, thY + 4), "font-size": 12, "font-weight": 700, fill: "var(--warning)", "font-family": "ui-monospace, monospace"
+      }, `min ${strat.minRvol.toFixed(2)}x`));
+
+      // Live trigger RVOL pill on right margin
+      const rvolColor = triggerRvol >= strat.minRvol ? "var(--success)" : "var(--warning)";
+      svg.appendChild(svgEl("rect", {
+        x: rightX + 6, y: volTop + 10, width: 136, height: 28, rx: 6,
+        fill: rvolColor, "fill-opacity": 0.16, stroke: rvolColor, "stroke-width": 1
+      }));
+      svg.appendChild(svgEl("text", {
+        x: rightX + 74, y: volTop + 28, "font-size": 12, "font-weight": 700, "text-anchor": "middle", fill: rvolColor, "font-family": "ui-monospace, monospace"
+      }, `RVOL ${triggerRvol.toFixed(2)}x`));
+
+      // Banner & status pill update
+      const pill = document.getElementById("scenario-status-pill");
+      const banner = document.getElementById("scenario-banner");
+      const bTitle = document.getElementById("scenario-banner-title");
+      const bDetail = document.getElementById("scenario-banner-detail");
+      const tokenChip = document.getElementById("scenario-token-chip");
+
+      if (activeScenario === "confirmed") {
+        pill.className = "px-3 py-1 rounded-full text-xs font-semibold badge-success self-start sm:self-auto";
+        pill.textContent = `CONFIRMED (${strat.grade.split(" · ")[0]}) · HITL DRAFT`;
+        banner.className = "rounded-lg p-3 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 badge-success";
+        bTitle.textContent = `Stage 0–2 Cleared · ${strat.direction.toUpperCase()} Draft Staged (Non-Executing)`;
+        bDetail.textContent = `EN ${strat.entry.toFixed(2)} · SL ${strat.stop.toFixed(2)} · ${strat.tpLabel || "TP"} ${strat.tp.toFixed(2)} · RVOL ${triggerRvol.toFixed(2)}x >= ${strat.minRvol.toFixed(2)}x`;
+        tokenChip.className = "font-mono font-semibold px-2.5 py-1 rounded-md shrink-0 self-start sm:self-center bg-[var(--card)] border border-[var(--border)] text-[var(--foreground)]";
+        tokenChip.textContent = "AUTO_EXECUTE = FALSE";
+      } else if (activeScenario === "wick_trap") {
+        pill.className = "px-3 py-1 rounded-full text-xs font-semibold badge-error self-start sm:self-auto";
+        pill.textContent = "VETOED · 55% WICK TRAP";
+        banner.className = "rounded-lg p-3 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 badge-error";
+        bTitle.textContent = "Stage 0 / Stage 1 Veto: Opposing Rejection Wick >= 55%";
+        bDetail.textContent = `${strat.wickTrapBar.note}. FastPath blocks draft creation and preserves capital on exhaustion spikes.`;
+        tokenChip.className = "font-mono font-semibold px-2.5 py-1 rounded-md shrink-0 self-start sm:self-center bg-[var(--card)] border border-[var(--border)] text-[var(--error)]";
+        tokenChip.textContent = "0 LLM TOKENS SPENT";
+      } else {
+        pill.className = "px-3 py-1 rounded-full text-xs font-semibold badge-warning self-start sm:self-auto";
+        pill.textContent = "VETOED · QUIET / GUARDRAIL";
+        banner.className = "rounded-lg p-3 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 badge-warning";
+        bTitle.textContent = strat.lowRvolTitle;
+        bDetail.textContent = strat.lowRvolDetail;
+        tokenChip.className = "font-mono font-semibold px-2.5 py-1 rounded-md shrink-0 self-start sm:self-center bg-[var(--card)] border border-[var(--border)] text-[var(--warning)]";
+        tokenChip.textContent = "0 LLM TOKENS SPENT";
+      }
+
+      // Pipeline strip
+      const pipe = document.getElementById("pipeline-steps");
+      pipe.innerHTML = "";
+      const stages = activeScenario === "confirmed"
+        ? [
+            { tag: "STAGE 0 · PASS", title: "Deterministic Filter", desc: `RVOL ${triggerRvol.toFixed(2)}x, VWAP/Anchor, Wick < 55%`, cls: "badge-success" },
+            { tag: "STAGE 1 · PASS", title: "System-1 Triage", desc: "q_wick_trap < 0.65 & trend_aligned >= 0.45", cls: "badge-success" },
+            { tag: "STAGE 2 · PASS", title: "Chart-Vision Critique", desc: "Annotated PNG checked; bear risks attached", cls: "badge-success" },
+            { tag: "HITL · STAGED", title: "Account Risk Engine", desc: "Sizes contracts; NON_EXECUTING_DRAFT only", cls: "badge-accent" }
+          ]
+        : activeScenario === "wick_trap"
+          ? [
+              { tag: "STAGE 0 · VETO", title: "Wick-Trap Filter", desc: "Opposing wick >= 55% of trigger bar range", cls: "badge-error" },
+              { tag: "STAGE 1 · SKIP", title: "System-1 Triage", desc: "Short-circuited (would flag q_wick_trap)", cls: "badge-muted" },
+              { tag: "STAGE 2 · SKIP", title: "Chart-Vision Critique", desc: "No PNG rendered · 0 vision tokens spent", cls: "badge-muted" },
+              { tag: "BLOCKED", title: "No Draft Created", desc: "Standing aside protects drawdown buffer", cls: "badge-muted" }
+            ]
+          : [
+              { tag: "STAGE 0 · VETO", title: "RVOL / Guardrail Gate", desc: `RVOL ${triggerRvol.toFixed(2)}x < ${strat.minRvol.toFixed(2)}x minimum`, cls: "badge-warning" },
+              { tag: "STAGE 1 · SKIP", title: "System-1 Triage", desc: "Short-circuited before API call", cls: "badge-muted" },
+              { tag: "STAGE 2 · SKIP", title: "Chart-Vision Critique", desc: "No PNG rendered · 0 vision tokens spent", cls: "badge-muted" },
+              { tag: "BLOCKED", title: "No Draft Created", desc: "Wait for genuine institutional participation", cls: "badge-muted" }
+            ];
+      stages.forEach((st) => {
+        const card = el("div", { class: "bg-[var(--card)] border border-[var(--card-border)] rounded-xl p-3 space-y-1" });
+        card.appendChild(el("span", { class: `inline-block px-2 py-0.5 rounded font-mono font-semibold text-xs ${st.cls}` }, st.tag));
+        card.appendChild(el("div", { class: "font-bold text-[var(--foreground)] pt-0.5" }, st.title));
+        card.appendChild(el("div", { class: "text-[var(--muted-foreground)] leading-snug" }, st.desc));
+        pipe.appendChild(card);
+      });
+    }
+
+    function renderAll() {
+      const strat = STRATEGIES[activeStrategyIdx];
+      renderTabs();
+      renderScenarioButtons();
+
+      document.getElementById("strat-title").textContent = strat.title;
+      document.getElementById("strat-preset-badge").textContent = strat.presetBadge;
+      document.getElementById("strat-edge-badge").textContent = strat.edgeBadge;
+      document.getElementById("strat-subtitle").textContent = strat.subtitle;
+      document.getElementById("chart-fixture-label").textContent = strat.fixtureLabel;
+      document.getElementById("strat-instruments").textContent = strat.instruments;
+
+      const legendExtra = document.getElementById("legend-extra");
+      if (strat.extraLegend) {
+        legendExtra.classList.remove("hidden");
+        document.getElementById("legend-extra-text").textContent = strat.extraLegend;
+      } else {
+        legendExtra.classList.add("hidden");
+      }
+
+      document.getElementById("kpi-rvol").textContent = `>= ${strat.minRvolLabel}`;
+      document.getElementById("kpi-rvol-sub").textContent = strat.minRvolSub;
+      document.getElementById("kpi-vwap").textContent = strat.vwapRole;
+      document.getElementById("kpi-vwap-sub").textContent = strat.vwapSub;
+      document.getElementById("kpi-grade").textContent = strat.grade;
+      document.getElementById("kpi-grade-sub").textContent = strat.gradeSub;
+      document.getElementById("kpi-stop").textContent = strat.stopText;
+      document.getElementById("kpi-stop-sub").textContent = strat.stopSub;
+
+      const rList = document.getElementById("strat-rules");
+      rList.innerHTML = "";
+      strat.rules.forEach((r) => rList.appendChild(el("li", {}, r)));
+
+      const vList = document.getElementById("strat-vetoes");
+      vList.innerHTML = "";
+      strat.vetoes.forEach((v) => vList.appendChild(el("li", {}, v)));
+
+      document.getElementById("strat-special-title").textContent = strat.specialTitle;
+      document.getElementById("strat-special-body").textContent = strat.specialBody;
+
+      renderChart(strat);
+    }
+
+    // Wire scenario toggle buttons
+    ["scen-confirmed", "scen-wick", "scen-rvol"].forEach((id) => {
+      document.getElementById(id).addEventListener("click", (e) => {
+        activeScenario = e.currentTarget.getAttribute("data-scenario");
+        renderScenarioButtons();
+        renderChart(STRATEGIES[activeStrategyIdx]);
+      });
+    });
+
+    // Quant Bayesian Scorer + Expected R Density Lab (exact math from scorers.py & visualizers.py)
+    const PRESET_CONFIG = {
+      orb_breakout: { min_rvol: 1.3, vwap_relation: "above", min_conf: 0.65 },
+      vwap_rebound: { min_rvol: 1.1, vwap_relation: "near", min_conf: 0.70 },
+      fair_price_reversion: { min_rvol: 1.0, vwap_relation: "any", min_conf: 0.65 }
+    };
+    const R_BINS = [
+      { label: "-1.5R", val: -1.5 },
+      { label: "-1.0R", val: -1.0 },
+      { label: "-0.5R", val: -0.5 },
+      { label: "0.0R", val: 0.0 },
+      { label: "+1.0R", val: 1.0 },
+      { label: "+2.0R", val: 2.0 },
+      { label: "+3.0R", val: 3.0 }
+    ];
+
+    function sigmoid(x) {
+      const b = Math.max(-20, Math.min(20, x));
+      return b >= 0 ? 1 / (1 + Math.exp(-b)) : Math.exp(b) / (1 + Math.exp(b));
+    }
+
+    function updateSimulator() {
+      const presetKey = document.getElementById("sim-preset").value;
+      const cfg = PRESET_CONFIG[presetKey];
+      const rvol = parseFloat(document.getElementById("sim-rvol").value);
+      const rawVwapZ = parseFloat(document.getElementById("sim-vwap").value);
+      const orbDisp = parseFloat(document.getElementById("sim-orb").value);
+
+      document.getElementById("sim-rvol-val").textContent = `${rvol.toFixed(2)}x`;
+      document.getElementById("sim-vwap-val").textContent = `${rawVwapZ >= 0 ? "+" : ""}${rawVwapZ.toFixed(2)} ATR`;
+      document.getElementById("sim-orb-val").textContent = `${orbDisp >= 0 ? "+" : ""}${orbDisp.toFixed(2)} ATR`;
+
+      // Exact scorers.py math (direction = "long")
+      const rvolExcess = Math.max(-2.0, Math.min(3.0, rvol - cfg.min_rvol));
+      let vwapZ = rawVwapZ;
+      if (cfg.vwap_relation === "above") {
+        vwapZ = Math.max(-3.0, Math.min(3.0, rawVwapZ));
+        document.getElementById("sim-vwap-note").textContent = "vwap_relation=above rewards price holding above VWAP.";
+      } else if (cfg.vwap_relation === "near") {
+        vwapZ = Math.max(-2.5, Math.min(1.5, 1.2 - Math.abs(rawVwapZ)));
+        document.getElementById("sim-vwap-note").textContent = "vwap_relation=near peaks right at VWAP (1.2 - |z|).";
+      } else {
+        vwapZ = Math.max(-3.0, Math.min(3.0, rawVwapZ));
+        document.getElementById("sim-vwap-note").textContent = "vwap_relation=any passes signed ATR distance.";
+      }
+      document.getElementById("sim-rvol-note").textContent = `Excess vs. ${cfg.min_rvol.toFixed(1)}x threshold: ${rvolExcess >= 0 ? "+" : ""}${rvolExcess.toFixed(2)} (w=1.15)`;
+
+      const prior = -0.05;
+      const logit = prior + 1.15 * rvolExcess + 0.45 * vwapZ + 0.75 * orbDisp;
+      const conf = Math.max(0.05, Math.min(0.95, sigmoid(logit)));
+      const rr = 2.0;
+      const ev = conf * rr - (1 - conf);
+
+      document.getElementById("sim-formula").textContent =
+        `logit = -0.05 + 1.15*(${rvolExcess.toFixed(2)}) + 0.45*(${vwapZ.toFixed(2)}) + 0.75*(${orbDisp.toFixed(2)}) = ${logit >= 0 ? "+" : ""}${logit.toFixed(3)}`;
+      document.getElementById("sim-conf").textContent = `${(conf * 100).toFixed(1)}%`;
+
+      const evEl = document.getElementById("sim-ev");
+      evEl.textContent = `${ev >= 0 ? "+" : ""}${ev.toFixed(2)}R`;
+      evEl.style.color = ev >= 0 ? "var(--success)" : "var(--error)";
+
+      const gate = document.getElementById("sim-gate");
+      if (conf >= cfg.min_conf) {
+        gate.className = "text-xs font-bold font-mono mt-1.5 px-2.5 py-1 rounded-full inline-block badge-success";
+        gate.textContent = `PASS >= ${(cfg.min_conf * 100).toFixed(0)}%`;
+      } else {
+        gate.className = "text-xs font-bold font-mono mt-1.5 px-2.5 py-1 rounded-full inline-block badge-error";
+        gate.textContent = `BELOW ${(cfg.min_conf * 100).toFixed(0)}%`;
+      }
+
+      // Expected R-Multiple Probability Density (visualizers.py exact formula)
+      const mu = -1.1 + 2.9 * conf;
+      const sigma = 1.15;
+      const rawW = R_BINS.map((b) => Math.exp(-0.5 * Math.pow((b.val - mu) / sigma, 2)));
+      const sumW = rawW.reduce((a, b) => a + b, 0);
+      const probs = rawW.map((w) => w / sumW);
+      const maxProb = Math.max(...probs, 0.25);
+
+      const svg = document.getElementById("density-svg");
+      svg.innerHTML = "";
+      const W = 560, padL = 24, padR = 24, padT = 28, padB = 34;
+      const plotW = W - padL - padR;
+      const plotH = 190 - padT - padB;
+      const slot = plotW / R_BINS.length;
+      const bw = slot * 0.62;
+
+      svg.appendChild(svgEl("line", {
+        x1: padL, y1: padT + plotH, x2: W - padR, y2: padT + plotH,
+        stroke: "var(--border)", "stroke-width": 1.5
+      }));
+
+      probs.forEach((p, idx) => {
+        const b = R_BINS[idx];
+        const cx = padL + idx * slot + slot / 2;
+        const h = (p / maxProb) * (plotH - 8);
+        const y = padT + plotH - h;
+        const color = b.val < 0 ? "var(--error)" : b.val === 0 ? "var(--muted-foreground)" : "var(--success)";
+
+        svg.appendChild(svgEl("rect", {
+          x: cx - bw / 2, y, width: bw, height: Math.max(4, h), rx: 6,
+          fill: color, "fill-opacity": 0.72
+        }));
+        svg.appendChild(svgEl("text", {
+          x: cx, y: Math.max(15, y - 6), "font-size": 12, "font-weight": 700, "text-anchor": "middle",
+          fill: "var(--foreground)", "font-family": "ui-monospace, monospace"
+        }, `${(p * 100).toFixed(0)}%`));
+        svg.appendChild(svgEl("text", {
+          x: cx, y: padT + plotH + 20, "font-size": 12, "font-weight": 600, "text-anchor": "middle",
+          fill: "var(--muted-foreground)", "font-family": "ui-monospace, monospace"
+        }, b.label));
+      });
+    }
+
+    ["sim-preset", "sim-rvol", "sim-vwap", "sim-orb"].forEach((id) => {
+      document.getElementById(id).addEventListener("input", updateSimulator);
+    });
+
+    const themeBtn = document.getElementById("theme-toggle");
+    if (themeBtn) {
+      themeBtn.addEventListener("click", () => {
+        const isLight = document.documentElement.getAttribute("data-theme") === "light";
+        if (isLight) {
+          document.documentElement.removeAttribute("data-theme");
+          themeBtn.textContent = "Light Mode";
+        } else {
+          document.documentElement.setAttribute("data-theme", "light");
+          themeBtn.textContent = "Dark Mode";
+        }
+      });
+    }
+
+    renderAll();
+    updateSimulator();
+  </script>
+</body>
+</html>
