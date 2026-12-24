@@ -1,5 +1,5 @@
 app = "fastpath-api"
-primary_region = "yyz"
+primary_region = "iad"
 
 [build]
   dockerfile = "backend/Dockerfile"
