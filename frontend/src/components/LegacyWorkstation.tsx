@@ -401,13 +401,16 @@ export function LegacyWorkstation() {
                 strokeLinecap="round"
               />
             </svg>
-            <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-              <h1 className="text-lg font-semibold tracking-tight text-slate-50">
-                FastPath
+            <div className="flex flex-wrap items-center gap-3">
+              <h1 className="flex items-baseline gap-1.5 text-lg tracking-tight">
+                <span className="font-semibold text-slate-50">FastPath</span>
+                <span className="text-sm font-normal text-slate-400">Trading</span>
               </h1>
-              <span className="text-xs font-medium text-slate-400">
-                by Rockson Probabilities
-              </span>
+              <img
+                src="/branding/rock-prob-logo-w-name-landscape-transparent.png"
+                alt="Rockson Probabilities"
+                className="h-5 w-auto select-none opacity-75"
+              />
             </div>
           </div>
 
@@ -418,13 +421,14 @@ export function LegacyWorkstation() {
             </span>
             <span
               data-testid="connection-mode-badge"
-              className={`rounded border px-2.5 py-1 font-mono text-[11px] ${
+              data-mode={dataSource}
+              className={
                 dataSource === "live"
-                  ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-300"
-                  : "border-slate-700 bg-slate-900 text-slate-300"
-              }`}
+                  ? "hidden"
+                  : "rounded border border-slate-700 bg-slate-900 px-2.5 py-1 font-mono text-[11px] text-slate-300"
+              }
             >
-              {dataSource === "live" ? "FastAPI Live" : "Standalone Offline Mode"}
+              {dataSource === "offline" ? "Standalone Offline Mode" : null}
             </span>
           </div>
         </div>

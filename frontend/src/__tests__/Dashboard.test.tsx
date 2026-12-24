@@ -137,13 +137,16 @@ describe("FastPath Intraday Workstation", () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByTestId("connection-mode-badge")).toHaveTextContent("FastAPI Live");
+      expect(screen.getByTestId("connection-mode-badge")).toHaveAttribute("data-mode", "live");
     });
 
     const headings = screen.getAllByRole("heading", { level: 1 });
     expect(headings).toHaveLength(1);
-    expect(headings[0]).toHaveTextContent("FastPath");
-    expect(screen.getByText(/by Rockson Probabilities/i)).toBeInTheDocument();
+    expect(within(headings[0]).getByText("FastPath")).toBeInTheDocument();
+    expect(within(headings[0]).getByText("Trading")).toBeInTheDocument();
+    expect(screen.getByAltText("Rockson Probabilities")).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/by Rockson Probabilities/i);
+    expect(document.body.textContent).not.toMatch(/FastAPI Live/i);
     expect(document.body.textContent).not.toMatch(/TradePilot/i);
 
     expect(screen.getByRole("banner")).toBeInTheDocument();
@@ -168,7 +171,7 @@ describe("FastPath Intraday Workstation", () => {
 
     const capRegion = screen.getByRole("region", { name: "Provider Capabilities" });
     await waitFor(() => {
-      expect(screen.getByTestId("connection-mode-badge")).toHaveTextContent("FastAPI Live");
+      expect(screen.getByTestId("connection-mode-badge")).toHaveAttribute("data-mode", "live");
     });
 
     expect(within(capRegion).getAllByText("Draft Ticket")).toHaveLength(3);
@@ -198,7 +201,7 @@ describe("FastPath Intraday Workstation", () => {
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByTestId("connection-mode-badge")).toHaveTextContent("FastAPI Live");
+      expect(screen.getByTestId("connection-mode-badge")).toHaveAttribute("data-mode", "live");
     });
 
     const strategySelect = document.getElementById("select-strategy") as HTMLSelectElement;
@@ -284,7 +287,7 @@ describe("FastPath Intraday Workstation", () => {
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByTestId("connection-mode-badge")).toHaveTextContent("FastAPI Live");
+      expect(screen.getByTestId("connection-mode-badge")).toHaveAttribute("data-mode", "live");
     });
 
     const providerSelect = document.getElementById("select-provider-triage") as HTMLSelectElement;
@@ -376,7 +379,7 @@ describe("FastPath Intraday Workstation", () => {
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByTestId("connection-mode-badge")).toHaveTextContent("FastAPI Live");
+      expect(screen.getByTestId("connection-mode-badge")).toHaveAttribute("data-mode", "live");
     });
 
     const exportBtn = document.getElementById("btn-export-strategy") as HTMLButtonElement;
@@ -433,7 +436,7 @@ describe("FastPath Intraday Workstation", () => {
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByTestId("connection-mode-badge")).toHaveTextContent("FastAPI Live");
+      expect(screen.getByTestId("connection-mode-badge")).toHaveAttribute("data-mode", "live");
     });
 
     await user.click(document.getElementById("btn-simulate-webhook")!);
@@ -480,7 +483,7 @@ describe("FastPath Intraday Workstation", () => {
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByTestId("connection-mode-badge")).toHaveTextContent("FastAPI Live");
+      expect(screen.getByTestId("connection-mode-badge")).toHaveAttribute("data-mode", "live");
     });
 
     const extensionSection = screen.getByRole("region", {
@@ -534,7 +537,7 @@ describe("FastPath Intraday Workstation", () => {
 
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByTestId("connection-mode-badge")).toHaveTextContent("FastAPI Live");
+      expect(screen.getByTestId("connection-mode-badge")).toHaveAttribute("data-mode", "live");
     });
 
     const extIdInput = document.getElementById("input-ext-id") as HTMLInputElement;

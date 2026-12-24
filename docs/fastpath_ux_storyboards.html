@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FastPath — UX Flow Storyboards (Verdict Watchman + Slice 5)</title>
+  <title>FastPath Trading — UX Flow Storyboards (Verdict Watchman + Slice 5)</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
     :root {
@@ -83,7 +83,7 @@
       <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div class="space-y-2 max-w-3xl">
           <div class="flex flex-wrap items-center gap-2 text-xs font-medium">
-            <span class="px-2.5 py-0.5 rounded-full badge-accent">FastPath · Verdict Watchman UX</span>
+            <span class="px-2.5 py-0.5 rounded-full badge-accent">FastPath Trading · Verdict Watchman UX</span>
             <span class="px-2.5 py-0.5 rounded-full badge-success">Slice 5 Updated · Playbooks &amp; Anchors</span>
             <span class="px-2.5 py-0.5 rounded-full badge-muted">HITL Non-Executing Only</span>
             <button id="theme-toggle" type="button" class="px-2.5 py-0.5 rounded-full badge-muted cursor-pointer font-semibold hover:opacity-85 transition-opacity" aria-label="Toggle light or dark theme">Light Mode</button>
@@ -282,12 +282,22 @@
         contracts: [
           "#live-scope-subtitle | #btn-quick-jjsimon-playbook",
           "#session-context-strip | #session-anchor-badge",
-          "#btn-toggle-anchor-drawer",
+          "#btn-toggle-anchor-drawer | #brand-rockson-logo",
           "GET /api/watchman/session-bars?symbol=MNQ&timeframe=5m",
           "SessionContextTelemetry (returned on every EvaluateCloseResponse)"
         ],
         wireframeHtml: `
           <div class="space-y-2.5">
+            <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-baseline gap-1.5">
+                <span class="font-bold text-sm text-[var(--foreground)]">FastPath</span>
+                <span class="text-xs text-[var(--muted-foreground)]">Trading</span>
+              </div>
+              <div class="flex items-center gap-1.5 text-xs">
+                <span class="px-2 py-0.5 rounded-full badge-success">Live Watch</span>
+                <span class="px-2 py-0.5 rounded-full badge-muted">Configure</span>
+              </div>
+            </div>
             <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div class="flex items-center gap-2">
@@ -320,6 +330,10 @@
                 <span class="px-2.5 py-1 rounded-full badge-success">JJ Simon Playbook: ON</span>
                 <span class="px-2.5 py-1 rounded-full badge-warning">Simulate 09:45 ET Late Start</span>
               </div>
+            </div>
+            <div class="border-t border-[var(--card-border)] pt-2 px-1 flex items-center justify-between text-[var(--muted-foreground)]">
+              <span class="px-2 py-0.5 rounded badge-muted font-semibold">Rockson Probabilities (landscape logo)</span>
+              <span class="font-mono">Standalone Offline (only when offline)</span>
             </div>
           </div>`
       },

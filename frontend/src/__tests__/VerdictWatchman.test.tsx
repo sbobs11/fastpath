@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
@@ -22,7 +22,15 @@ describe("VerdictWatchman App (Slice 1)", () => {
 
     const headings = screen.getAllByRole("heading", { level: 1 });
     expect(headings).toHaveLength(1);
-    expect(headings[0]).toHaveTextContent("FastPath");
+    expect(within(headings[0]).getByText("FastPath")).toBeInTheDocument();
+    expect(within(headings[0]).getByText("Trading")).toBeInTheDocument();
+    expect(screen.getByAltText("Rockson Probabilities")).toHaveAttribute(
+      "src",
+      "/branding/rock-prob-logo-w-name-landscape-transparent.png"
+    );
+    expect(document.body.textContent).not.toMatch(/by Rockson Probabilities/i);
+    expect(document.body.textContent).not.toMatch(/HITL non-executing co-pilot/i);
+    expect(document.body.textContent).not.toMatch(/FastAPI Live/i);
 
     expect(document.getElementById("live-scope-title")).toHaveTextContent("MNQ · 5m");
     expect(document.getElementById("live-et-clock")?.textContent).toMatch(/^\d{2}:\d{2}:\d{2} ET$/);

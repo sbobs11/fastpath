@@ -829,7 +829,10 @@ export function App() {
                 strokeLinecap="round"
               />
             </svg>
-            <h1 className="text-sm font-semibold tracking-tight text-slate-50">FastPath</h1>
+            <h1 className="flex items-baseline gap-1.5 tracking-tight">
+              <span className="text-base font-semibold text-slate-50">FastPath</span>
+              <span className="text-xs font-normal text-slate-400">Trading</span>
+            </h1>
             <button
               id="btn-header-prop-pill"
               type="button"
@@ -892,17 +895,7 @@ export function App() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-[680px] px-4 pt-6 pb-16 sm:px-6 sm:pt-8">
-        <div className="mb-4 flex items-center justify-between text-xs text-slate-500">
-          <span>by Rockson Probabilities · HITL non-executing co-pilot</span>
-          <span
-            data-testid="watchman-mode-badge"
-            className="font-mono text-xs text-slate-400"
-          >
-            {dataSource === "live" ? "FastAPI Live" : "Standalone Offline"}
-          </span>
-        </div>
-
+      <main className="mx-auto max-w-[680px] px-4 pt-6 pb-10 sm:px-6 sm:pt-8">
         {activeTab === "live" ? (
           <LiveWatchView
             symbol={symbol}
@@ -1005,6 +998,23 @@ export function App() {
           />
         )}
       </main>
+
+      <footer className="mx-auto flex max-w-[680px] items-center justify-between border-t border-slate-900 px-4 py-5 sm:px-6">
+        <img
+          id="brand-rockson-logo"
+          src="/branding/rock-prob-logo-w-name-landscape-transparent.png"
+          alt="Rockson Probabilities"
+          className="h-6 w-auto select-none opacity-75 transition-opacity hover:opacity-100"
+        />
+        {dataSource === "offline" ? (
+          <span
+            data-testid="watchman-mode-badge"
+            className="font-mono text-xs text-slate-500"
+          >
+            Standalone Offline
+          </span>
+        ) : null}
+      </footer>
 
       <ProofModal
         isOpen={proofOpen}
