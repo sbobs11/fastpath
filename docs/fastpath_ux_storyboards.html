@@ -221,60 +221,72 @@
         id: "configure-playbook",
         tab: "1. Configure & AI Health",
         title: "Scene 1 — Locked Configure, Playbooks & AI Connection Health",
-        goal: "Prevent accidental strategy or risk-mode toggles during a session via an explicit Unlock gate, while keeping AI provider readiness & live connection probes one click away.",
-        wireTitle: "Configure · Edit Guard + Playbook + AI Health",
+        goal: "Prevent accidental strategy or risk-mode toggles via an explicit Unlock gate, deduplicate pattern selection into Playbook Setups, and unify OpenRouter connection health with live System 1 decision-engine and System 2 LLM pickers in one card.",
+        wireTitle: "Configure · Playbook + Unified OpenRouter Card",
         wireBadge: "Locked by Default",
         wireBadgeCls: "badge-warning",
-        safety: "Sections 1–2B and active task route selectors are disabled until the user clicks 'Unlock to Change Settings'. Read-only AI connection probes remain available anytime and scrub all secrets.",
+        safety: "Playbook, risk rules, and System 1/2 model pickers are disabled until 'Unlock to Change Settings' is clicked. OpenRouter 'Test Connection' stays usable anytime, probes /key + live Decisions API + LLM route, and scrubs secrets. Built-in math runs automatically when Off or disconnected.",
         steps: [
-          "Inspect the Configuration Locked banner and click 'Unlock to Change Settings' before changing modes or playbooks.",
-          "Arm a 1-click preset ('JJ Simon Full Session (2)') or individual detector checkboxes, and pick Opposing Signal Policy.",
-          "Check AI Providers & Connection Health — click 'Test All Providers' or per-provider 'Test Connection' to verify live credentials and latency.",
-          "Click 'Lock Settings' when ready, then return to Live Watch."
+          "Inspect the Configuration Locked banner and click 'Unlock to Change Settings' before changing playbooks, risk rules, or model selections.",
+          "Arm a preset ('JJ Simon Full Session') or individual detector checkboxes inside the single Playbook Setups section (no duplicate top pattern dropdown).",
+          "Inside the unified OpenRouter card, click 'Test Connection' to verify OPENROUTER_API_KEY, refresh the live model catalog, and probe active System 1 (Decision Engine) and System 2 (Critique & Vision LLM) models.",
+          "Click 'Lock Settings' when ready, or use 'Preview 4-Account Matrix →' to jump straight into Live Watch."
         ],
         contracts: [
           "#cfg-edit-guard-banner | #btn-unlock-config | #btn-lock-config",
-          "#btn-preset-jjsimon | #cfg-conflict-policy | #chk-require-session-anchor",
-          "#section-ai-providers | #btn-test-all-ai | #btn-test-ai-{provider_id}",
-          "GET /api/providers/ai-status | POST /api/providers/ai-test",
-          "GET /api/routing | PUT /api/routing"
+          "#cfg-playbook-panel | #btn-preset-jjsimon | #cfg-conflict-policy",
+          "#ai-card-openrouter | #btn-test-ai-openrouter | #btn-toggle-advanced-ai",
+          "#cfg-system1-select (Decisions API only) | #cfg-system2-select (Chat/Vision LLMs)",
+          "GET /api/providers/openrouter-models | POST /api/providers/ai-test"
         ],
         wireframeHtml: `
           <div class="space-y-2.5">
             <div class="rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 badge-warning">
-              <div><strong>Configuration Locked</strong> — prevents accidental toggles mid-session.</div>
+              <div><strong>Configuration Locked</strong> — unlock to edit settings.</div>
               <span class="px-2.5 py-1 rounded-lg badge-success font-semibold">Unlock to Change Settings</span>
             </div>
             <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 space-y-2.5">
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="font-bold text-[var(--foreground)]">Session Playbook (Disabled while locked)</div>
+                <div class="font-bold text-[var(--foreground)]">Market &amp; Playbook (Single selector)</div>
                 <span class="px-2 py-0.5 rounded-full badge-muted font-mono">2 armed · jjsimon_full_session</span>
               </div>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <div class="p-2 rounded-lg badge-success font-semibold">&#9745; Opening Drive BOS (First 15m)</div>
-                <div class="p-2 rounded-lg badge-success font-semibold">&#9745; Fair Price Reversion (Session Anchor)</div>
+                <div class="p-2 rounded-lg badge-success font-semibold">&#9745; Opening Drive BOS (25/38 or 50/76)</div>
+                <div class="p-2 rounded-lg badge-success font-semibold">&#9745; Fair Price Reversion (09:30 Anchor)</div>
               </div>
             </div>
             <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 space-y-2.5">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="font-bold text-[var(--foreground)]">AI Pipeline: System 1 &amp; System 2 (via OpenRouter)</div>
-                <span class="px-2.5 py-1 rounded-lg badge-accent font-semibold">Test OpenRouter Connection</span>
-              </div>
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono">
-                <div class="p-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--content)] flex items-center justify-between gap-2">
-                  <span>OpenRouter Gateway</span><span class="px-2 py-0.5 rounded-full badge-success">Verified · 118ms</span>
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--card-border)] pb-2">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="font-bold text-[var(--foreground)]">OpenRouter</span>
+                  <span class="px-1.5 py-0.5 rounded badge-success font-mono text-[10px]">OPENROUTER_API_KEY: SET</span>
+                  <span class="px-1.5 py-0.5 rounded badge-accent font-mono text-[10px]">Live catalog</span>
                 </div>
-                <div class="p-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--content)] flex items-center justify-between gap-2">
-                  <span>Built-In Math Fallback</span><span class="px-2 py-0.5 rounded-full badge-accent">0 Tokens Ready</span>
-                </div>
-                <div class="p-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--content)] flex items-center justify-between gap-2">
-                  <span>System 1 · Fast Triage</span><span class="px-2 py-0.5 rounded-full badge-success">ON · LIVE AI</span>
-                </div>
-                <div class="p-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--content)] flex items-center justify-between gap-2">
-                  <span>System 2 · Bear Critique</span><span class="px-2 py-0.5 rounded-full badge-success">ON · LIVE AI</span>
+                <div class="flex items-center gap-2">
+                  <span class="px-2 py-0.5 rounded-full badge-success font-mono">Verified · 118ms</span>
+                  <span class="px-2.5 py-1 rounded-lg badge-accent font-semibold">Test Connection</span>
                 </div>
               </div>
-              <div class="text-[11px] text-[var(--muted-foreground)] underline">Advanced: Direct non-OpenRouter providers (collapsed by default)</div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div class="p-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--content)] space-y-1">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-semibold">System 1 · Decision Engine</span>
+                    <span class="px-2 py-0.5 rounded-full badge-success font-mono text-[10px]">ON</span>
+                  </div>
+                  <div class="font-mono text-[10px] text-[var(--muted-foreground)]">typesafe/jev-1.16 · google/gemini-decision-2</div>
+                </div>
+                <div class="p-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--content)] space-y-1">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-semibold">System 2 · Critique &amp; Vision LLM</span>
+                    <span class="px-2 py-0.5 rounded-full badge-success font-mono text-[10px]">ON</span>
+                  </div>
+                  <div class="font-mono text-[10px] text-[var(--muted-foreground)]">anthropic/claude-sonnet-4.6</div>
+                </div>
+              </div>
+              <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)]">
+                <span>Falls back to built-in math (0 tokens) when Off or disconnected.</span>
+                <span class="underline">Other providers</span>
+              </div>
             </div>
           </div>`
       },

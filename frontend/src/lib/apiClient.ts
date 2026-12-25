@@ -26,6 +26,8 @@ import {
   LLMRouteConfigSchema,
   OHLCVBar,
   OHLCVBarSchema,
+  OpenRouterModelCatalog,
+  OpenRouterModelCatalogSchema,
   OrderTicketDraft,
   OrderTicketDraftSchema,
   PlaybookArbitrationOutcome,
@@ -2956,7 +2958,7 @@ function buildOfflineAiStatuses(): AIProviderStatusItem[] {
       provider_id: "openrouter",
       display_name: "OpenRouter",
       api_key_env_var: "OPENROUTER_API_KEY",
-      default_model_id: "google/gemini-2.0-flash-lite-001",
+      default_model_id: "anthropic/claude-sonnet-4.6",
       endpoint_hint: "openrouter.ai/api/v1",
     },
     {
@@ -3093,6 +3095,77 @@ export async function testAiProviderConnection(
             : `Backend offline — ${envVar ?? "API key"} is checked on the FastAPI server.`,
       });
     }
+  );
+}
+
+const OFFLINE_OPENROUTER_CATALOG: OpenRouterModelCatalog =
+  OpenRouterModelCatalogSchema.parse({
+    source: "fallback_curated",
+    fetched_at_utc: "2026-12-25T00:00:00Z",
+    system1_models: [
+      {
+        model_id: "typesafe/jev-1.16",
+        display_name: "TypeSafe: Jev 1.16 (Decision Engine)",
+        category: "system1_decision",
+      },
+      {
+        model_id: "typesafe/jev-1.14",
+        display_name: "TypeSafe: Jev 1.14 (Decision Engine)",
+        category: "system1_decision",
+      },
+      {
+        model_id: "google/gemini-decision-2",
+        display_name: "Google: Gemini Decision 2 (Decisions API)",
+        category: "system1_decision",
+      },
+      {
+        model_id: "google/gemini-decision-1",
+        display_name: "Google: Gemini Decision 1 (Decisions API)",
+        category: "system1_decision",
+      },
+      {
+        model_id: "liquid/d1.2",
+        display_name: "Liquid: D1.2 (Decision Engine)",
+        category: "system1_decision",
+      },
+      {
+        model_id: "cloudflare/clef-flash",
+        display_name: "Cloudflare: Clef Flash (Decision Engine)",
+        category: "system1_decision",
+      },
+    ],
+    system2_models: [
+      {
+        model_id: "anthropic/claude-sonnet-4.6",
+        display_name: "Anthropic: Claude Sonnet 4.6",
+        category: "system2_llm",
+      },
+      {
+        model_id: "google/gemini-3-flash-preview",
+        display_name: "Google: Gemini 3 Flash",
+        category: "system2_llm",
+      },
+      {
+        model_id: "anthropic/claude-sonnet-4.5",
+        display_name: "Anthropic: Claude Sonnet 4.5",
+        category: "system2_llm",
+      },
+      {
+        model_id: "openrouter/auto",
+        display_name: "OpenRouter: Auto Router",
+        category: "system2_llm",
+      },
+    ],
+  });
+
+export async function fetchOpenRouterModelCatalog(): Promise<
+  ApiResult<OpenRouterModelCatalog>
+> {
+  return fetchJsonOrOffline(
+    "/api/providers/openrouter-models",
+    { method: "GET", headers: { Accept: "application/json" } },
+    (payload) => OpenRouterModelCatalogSchema.parse(payload),
+    () => structuredClone(OFFLINE_OPENROUTER_CATALOG)
   );
 }
 

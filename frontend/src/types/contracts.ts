@@ -1246,3 +1246,35 @@ export type AIProviderTestResponse = z.infer<
   typeof AIProviderTestResponseSchema
 >;
 
+export const AIModelCategorySchema = z.enum(["system1_decision", "system2_llm"]);
+export type AIModelCategory = z.infer<typeof AIModelCategorySchema>;
+
+export const OpenRouterCatalogSourceSchema = z.enum([
+  "live_catalog",
+  "fallback_curated",
+]);
+export type OpenRouterCatalogSource = z.infer<
+  typeof OpenRouterCatalogSourceSchema
+>;
+
+export const AIModelOptionSchema = z
+  .object({
+    model_id: z.string().min(1),
+    display_name: z.string().min(1),
+    category: AIModelCategorySchema,
+  })
+  .strict();
+export type AIModelOption = z.infer<typeof AIModelOptionSchema>;
+
+export const OpenRouterModelCatalogSchema = z
+  .object({
+    source: OpenRouterCatalogSourceSchema,
+    fetched_at_utc: z.string().min(1),
+    system1_models: z.array(AIModelOptionSchema),
+    system2_models: z.array(AIModelOptionSchema),
+  })
+  .strict();
+export type OpenRouterModelCatalog = z.infer<
+  typeof OpenRouterModelCatalogSchema
+>;
+

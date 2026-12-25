@@ -1328,21 +1328,14 @@ export function LiveWatchView({
           aria-label="Simulation and override sandbox"
           className="space-y-4 rounded-xl border border-amber-500/35 bg-[#101219] p-4 text-xs sm:p-5"
         >
-          {/* HEADER & INSTRUCTIONS */}
-          <div className="space-y-1">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="rounded-full border border-amber-500/50 bg-amber-500/15 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-amber-200">
-                Guided Simulation Lab (Safe Offline Replays)
-              </span>
-              <span className="font-mono text-[11px] text-slate-400">
-                No live orders · tests exact math &amp; guardrails
-              </span>
-            </div>
-            <p className="text-slate-300">
-              1) Choose <strong>1 Account</strong> or <strong>4-Account Matrix</strong> below. 2)
-              Click any timestamped scenario card to preview a <strong>Verdict Card</strong>,{" "}
-              <strong>Multi-Copy Bracket Matrix</strong>, or <strong>Safety Veto</strong>.
-            </p>
+          {/* HEADER */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="rounded-full border border-amber-500/50 bg-amber-500/15 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-amber-200">
+              Simulation Lab
+            </span>
+            <span className="font-mono text-[11px] text-slate-400">
+              Safe offline replays
+            </span>
           </div>
 
           {/* STEP 1: PORTFOLIO MODE & 1-CLICK 4-ACCOUNT MATRIX */}
@@ -1480,7 +1473,7 @@ export function LiveWatchView({
                   {isEvaluating ? "Evaluating…" : "Replay High-Vol Opening Drive (50/76)"}
                 </span>
                 <span className="font-mono text-[10px] text-slate-300">
-                  09:40 ET · Expect: BUY Verdict · Wide 50/76 bracket
+                  09:40 ET · BUY · 50/76 bracket
                 </span>
               </button>
               <button
@@ -1494,7 +1487,7 @@ export function LiveWatchView({
                   Replay Fair Price Reversion (25/38)
                 </span>
                 <span className="font-mono text-[10px] text-slate-300">
-                  10:05 ET · Expect: SELL Verdict · 25/38 back to Fair Price
+                  10:05 ET · SELL · 25/38 to Fair Price
                 </span>
               </button>
               {onSimulateLateStart ? (
@@ -1513,7 +1506,7 @@ export function LiveWatchView({
                     Simulate 09:45 ET Late Start
                   </span>
                   <span className="font-mono text-[10px] text-slate-300">
-                    09:45 ET · Expect: Safe halt until 09:30 Fair Price &amp; ORB anchors are entered
+                    09:45 ET · Halts until 09:30 anchors set
                   </span>
                 </button>
               ) : null}
@@ -1523,7 +1516,7 @@ export function LiveWatchView({
           {/* GROUP B: SAFETY VETO & GUARDRAIL STRESS TESTS */}
           <div className="space-y-2 border-t border-slate-800/80 pt-3">
             <div className="font-mono text-[11px] font-semibold uppercase tracking-wide text-amber-300">
-              Step 2B · Guardrail &amp; Veto Stress Tests (When FastPath Stands Aside)
+              Step 2B · Guardrail &amp; Veto Stress Tests
             </div>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <button
@@ -1538,7 +1531,7 @@ export function LiveWatchView({
               >
                 <span className="font-semibold text-slate-100">Replay Wick Trap</span>
                 <span className="font-mono text-[10px] text-amber-300">
-                  09:50 ET · Expect: Vetoed (0 tokens · no trade card)
+                  09:50 ET · Vetoed (0 tokens)
                 </span>
               </button>
               <button
@@ -1550,14 +1543,13 @@ export function LiveWatchView({
               >
                 <span className="font-semibold text-slate-100">Replay Wide NQ (Downshift)</span>
                 <span className="font-mono text-[10px] text-sky-300">
-                  Wide stop · Expect: Auto-downshifts E-mini NQ → Micro MNQ
+                  Wide stop · Auto NQ → MNQ
                 </span>
               </button>
               {onToggleNewsDrift ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/80 px-3 py-2 sm:col-span-2">
                   <span className="text-[11px] text-slate-300">
-                    Turn ON, then click <strong>Replay Fair Price Reversion</strong> to confirm
-                    Stage 1 blocks fading shock news.
+                    Blocks Fair Price fade when ON
                   </span>
                   <button
                     id="btn-toggle-news-drift"

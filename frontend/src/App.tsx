@@ -13,6 +13,7 @@ import {
   fetchAiProviderStatuses,
   fetchAnalyticsSummary,
   fetchIbkrPaperStatus,
+  fetchOpenRouterModelCatalog,
   fetchProofRecord,
   fetchRoutingConfigs,
   fetchTradeOutcomes,
@@ -40,6 +41,7 @@ import {
   LLMProviderName,
   LLMRouteConfig,
   OHLCVBar,
+  OpenRouterModelCatalog,
   PortfolioRoutingPolicy,
   ProvenanceRecord,
   RuleProfile,
@@ -220,6 +222,7 @@ export function App() {
   });
   const [aiStatuses, setAiStatuses] = useState<AIProviderStatusItem[]>([]);
   const [llmRoutes, setLlmRoutes] = useState<LLMRouteConfig[]>([]);
+  const [openRouterCatalog, setOpenRouterCatalog] = useState<OpenRouterModelCatalog | null>(null);
   const [testingProviderId, setTestingProviderId] = useState<LLMProviderName | "all" | null>(null);
 
   useEffect(() => {
@@ -242,13 +245,14 @@ export function App() {
   useEffect(() => {
     let active = true;
     async function hydrate() {
-      const [stateRes, outRes, anaRes, ibkrRes, aiRes, routesRes] = await Promise.all([
+      const [stateRes, outRes, anaRes, ibkrRes, aiRes, routesRes, catalogRes] = await Promise.all([
         fetchWatchmanState(),
         fetchTradeOutcomes(),
         fetchAnalyticsSummary(),
         fetchIbkrPaperStatus(),
         fetchAiProviderStatuses(),
         fetchRoutingConfigs(),
+        fetchOpenRouterModelCatalog(),
       ]);
       if (!active) return;
       if (stateRes.data.rule_profiles.length > 0) {
@@ -269,6 +273,7 @@ export function App() {
       setIbkrStatus(ibkrRes.data);
       setAiStatuses(aiRes.data);
       setLlmRoutes(routesRes.data);
+      setOpenRouterCatalog(catalogRes.data);
     }
     void hydrate();
     return () => {
@@ -960,12 +965,20 @@ export function App() {
       const routeForProvider = llmRoutes.find((r) => r.provider === providerId);
       const res = await testAiProviderConnection({
         provider_id: providerId,
-        model_id: routeForProvider?.model_id ?? null,
+        model_id: providerId === "openrouter" ? null : routeForProvider?.model_id ?? null,
         api_key_env_var: routeForProvider?.api_key_env_var ?? null,
         api_base: routeForProvider?.api_base ?? null,
       });
       setDataSource(res.source);
       applyProbeResultToStatuses(res.data);
+      if (providerId === "openrouter") {
+        const [routesRes, catalogRes] = await Promise.all([
+          fetchRoutingConfigs(),
+          fetchOpenRouterModelCatalog(),
+        ]);
+        setLlmRoutes(routesRes.data);
+        setOpenRouterCatalog(catalogRes.data);
+      }
     } finally {
       setTestingProviderId(null);
     }
@@ -982,13 +995,19 @@ export function App() {
         const routeForProvider = llmRoutes.find((r) => r.provider === providerId);
         const res = await testAiProviderConnection({
           provider_id: providerId,
-          model_id: routeForProvider?.model_id ?? null,
+          model_id: providerId === "openrouter" ? null : routeForProvider?.model_id ?? null,
           api_key_env_var: routeForProvider?.api_key_env_var ?? null,
           api_base: routeForProvider?.api_base ?? null,
         });
         setDataSource(res.source);
         applyProbeResultToStatuses(res.data);
       }
+      const [routesRes, catalogRes] = await Promise.all([
+        fetchRoutingConfigs(),
+        fetchOpenRouterModelCatalog(),
+      ]);
+      setLlmRoutes(routesRes.data);
+      setOpenRouterCatalog(catalogRes.data);
     } finally {
       setTestingProviderId(null);
     }
@@ -1000,6 +1019,10 @@ export function App() {
     modelIdOverride?: string
   ) => {
     const existing = llmRoutes.find((r) => r.task_type === taskType);
+    const defaultS1Model =
+      openRouterCatalog?.system1_models[0]?.model_id ?? "typesafe/jev-1.16";
+    const defaultS2Model =
+      openRouterCatalog?.system2_models[0]?.model_id ?? "anthropic/claude-sonnet-4.6";
     const defaultModelMap: Record<LLMProviderName, string> = {
       mock:
         taskType === "chart_vision"
@@ -1007,10 +1030,7 @@ export function App() {
           : taskType === "eod_review"
             ? "mock/rockson-eod-v1"
             : "mock/rockson-triage-v1",
-      openrouter:
-        taskType === "triage"
-          ? "google/gemini-2.0-flash-lite-001"
-          : "anthropic/claude-3.5-sonnet",
+      openrouter: taskType === "triage" ? defaultS1Model : defaultS2Model,
       gemini: "gemini-2.0-flash",
       anthropic: "claude-3-5-haiku-latest",
       openai: "gpt-4o-mini",
@@ -1029,8 +1049,14 @@ export function App() {
       task_type: taskType,
       provider,
       model_id: resolvedModelId,
-      temperature: existing?.temperature ?? (taskType === "eod_review" ? 0.2 : 0.1),
-      max_tokens: existing?.max_tokens ?? (taskType === "eod_review" ? 1536 : 1024),
+      temperature:
+        taskType === "triage" && provider === "openrouter"
+          ? 0.0
+          : existing?.temperature ?? (taskType === "eod_review" ? 0.2 : 0.1),
+      max_tokens:
+        taskType === "triage" && provider === "openrouter"
+          ? 64
+          : existing?.max_tokens ?? (taskType === "eod_review" ? 1536 : 1024),
       timeout_seconds: existing?.timeout_seconds ?? 15.0,
       api_base: provider === "ollama" ? existing?.api_base ?? null : null,
       api_key_env_var: envVarMap[provider],
@@ -1229,6 +1255,7 @@ export function App() {
             routingPolicy={routingPolicy}
             aiStatuses={aiStatuses}
             llmRoutes={llmRoutes}
+            openRouterCatalog={openRouterCatalog}
             testingProviderId={testingProviderId}
             onChangeSymbol={setSymbol}
             onChangeTimeframe={setTimeframe}

@@ -127,13 +127,14 @@ describe("VerdictWatchman App (Slices 1–6)", () => {
     const stageSelect = document.getElementById("cfg-account-stage") as HTMLSelectElement;
     expect(stageSelect).toBeDisabled();
 
-    // AI connection test buttons stay usable even when configuration is locked
+    // Redundant top pattern dropdown and Built-In mock test card are removed
+    expect(document.getElementById("cfg-pattern")).toBeNull();
+    expect(document.getElementById("ai-card-mock")).toBeNull();
+    expect(document.getElementById("btn-test-ai-mock")).toBeNull();
+
+    // Unified OpenRouter connection test stays usable even when configuration is locked
     await waitFor(() => {
-      expect(document.getElementById("ai-provider-status-grid")).not.toBeNull();
-    });
-    await user.click(document.getElementById("btn-test-ai-mock") as HTMLButtonElement);
-    await waitFor(() => {
-      expect(screen.getByTestId("ai-status-mock")).toHaveTextContent("Built-In Offline Ready");
+      expect(document.getElementById("ai-card-openrouter")).not.toBeNull();
     });
     await user.click(document.getElementById("btn-test-ai-openrouter") as HTMLButtonElement);
     await waitFor(() => {
@@ -485,23 +486,32 @@ describe("VerdictWatchman App (Slices 1–6)", () => {
       "JJ Simon 50K Eval"
     );
 
-    // 2. OpenRouter System 1 & System 2 clarity with direct providers collapsed
+    // 2. Unified OpenRouter card with System 1 decision engines & System 2 LLMs inside
     await user.click(document.getElementById("btn-tab-config") as HTMLButtonElement);
     await waitFor(() => {
+      expect(document.getElementById("ai-card-openrouter")).not.toBeNull();
       expect(document.getElementById("ai-system1-card")).not.toBeNull();
       expect(document.getElementById("ai-system2-card")).not.toBeNull();
     });
-    expect(screen.getByTestId("ai-system1-status")).toHaveTextContent("OFF · MATH");
-    expect(screen.getByTestId("ai-system2-status")).toHaveTextContent("OFF · RULES");
+    const orCard = document.getElementById("ai-card-openrouter") as HTMLElement;
+    expect(orCard.contains(document.getElementById("ai-system1-card"))).toBe(true);
+    expect(orCard.contains(document.getElementById("ai-system2-card"))).toBe(true);
+    expect(screen.getByTestId("ai-system1-status")).toHaveTextContent("OFF");
+    expect(screen.getByTestId("ai-system2-status")).toHaveTextContent("OFF");
     expect(document.getElementById("ai-advanced-panel")).toBeNull();
 
-    await user.click(document.getElementById("btn-unlock-config") as HTMLButtonElement);
-    await user.selectOptions(
-      document.getElementById("cfg-system1-select") as HTMLSelectElement,
-      "openrouter::google/gemini-2.0-flash-lite-001"
+    const s1Select = document.getElementById("cfg-system1-select") as HTMLSelectElement;
+    const s1Values = Array.from(s1Select.options).map((o) => o.value);
+    expect(s1Values).toContain("openrouter::typesafe/jev-1.16");
+    expect(s1Values).toContain("openrouter::google/gemini-decision-2");
+    expect(s1Values.some((v) => /gpt-4o|claude-sonnet|gemini-2\.0-flash-lite/i.test(v))).toBe(
+      false
     );
+
+    await user.click(document.getElementById("btn-unlock-config") as HTMLButtonElement);
+    await user.selectOptions(s1Select, "openrouter::typesafe/jev-1.16");
     await waitFor(() => {
-      expect(screen.getByTestId("ai-system1-status")).toHaveTextContent("ON · LIVE AI");
+      expect(screen.getByTestId("ai-system1-status")).toHaveTextContent("ON");
     });
 
     await user.click(document.getElementById("btn-toggle-advanced-ai") as HTMLButtonElement);

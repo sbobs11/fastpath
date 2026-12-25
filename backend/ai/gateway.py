@@ -8,6 +8,7 @@ import json
 import os
 import re
 import time
+import urllib.error
 import urllib.request
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
@@ -16,6 +17,8 @@ from typing import Any, Final
 import litellm
 
 from backend.core.schemas import (
+    AIModelCategory,
+    AIModelOption,
     AIProviderDiagnosticStatus,
     AIProviderStatusItem,
     AIProviderTestRequest,
@@ -25,6 +28,7 @@ from backend.core.schemas import (
     LLMRouteConfig,
     LLMSetupAssessment,
     MarketContextPayload,
+    OpenRouterModelCatalog,
     StrategyDefinition,
     TaskType,
     TradeDirection,
@@ -32,8 +36,50 @@ from backend.core.schemas import (
 )
 
 CompletionCallable = Callable[..., Any | Awaitable[Any]]
+HttpJsonGetCallable = Callable[[str, dict[str, str]], dict[str, Any]]
+HttpJsonPostCallable = Callable[[str, dict[str, Any], dict[str, str]], dict[str, Any]]
+
+_OPENROUTER_BASE_URL: Final[str] = "https://openrouter.ai/api/v1"
+_CATALOG_TTL_SECONDS: Final[float] = 300.0
 
 _TASK_ORDER: Final[tuple[TaskType, ...]] = ("triage", "chart_vision", "eod_review")
+
+_CURATED_SYSTEM1_DECISION_MODELS: Final[tuple[tuple[str, str], ...]] = (
+    ("typesafe/jev-1.16", "TypeSafe: Jev 1.16 (Decision Engine)"),
+    ("typesafe/jev-1.14", "TypeSafe: Jev 1.14 (Decision Engine)"),
+    ("google/gemini-decision-2", "Google: Gemini Decision 2 (Decisions API)"),
+    ("google/gemini-decision-1", "Google: Gemini Decision 1 (Decisions API)"),
+    ("liquid/d1.2", "Liquid: D1.2 (Decision Engine)"),
+    ("cloudflare/clef-flash", "Cloudflare: Clef Flash (Decision Engine)"),
+)
+
+_CURATED_SYSTEM2_LLM_MODELS: Final[tuple[tuple[str, str], ...]] = (
+    ("anthropic/claude-sonnet-4.6", "Anthropic: Claude Sonnet 4.6"),
+    ("google/gemini-3-flash-preview", "Google: Gemini 3 Flash"),
+    ("anthropic/claude-sonnet-4.5", "Anthropic: Claude Sonnet 4.5"),
+    ("openrouter/auto", "OpenRouter: Auto Router"),
+)
+
+_SYSTEM1_PRIORITY_PREFIXES: Final[tuple[str, ...]] = (
+    "typesafe/jev",
+    "google/gemini-decision",
+    "~typesafe/jev",
+    "~google/gemini-decision",
+    "liquid/d1",
+    "cloudflare/clef",
+    "inception/mercury-decide",
+    "openai/",
+)
+
+_SYSTEM2_PRIORITY_PREFIXES: Final[tuple[str, ...]] = (
+    "anthropic/claude-sonnet",
+    "google/gemini",
+    "openai/gpt",
+    "deepseek/",
+    "openrouter/auto",
+)
+
+_EXCLUDED_VARIANT_SUFFIXES: Final[tuple[str, ...]] = (":batch", ":extended", ":thinking")
 
 DEFAULT_ROUTES: Final[dict[TaskType, LLMRouteConfig]] = {
     "triage": LLMRouteConfig(
@@ -77,7 +123,7 @@ _PROVIDER_META: Final[dict[LLMProviderName, tuple[str, str | None, str, str]]] =
     "openrouter": (
         "OpenRouter",
         "OPENROUTER_API_KEY",
-        "google/gemini-2.0-flash-lite-001",
+        "anthropic/claude-sonnet-4.6",
         "openrouter.ai/api/v1",
     ),
     "gemini": (
@@ -125,6 +171,102 @@ def _sanitize_probe_error(raw_msg: str) -> str:
     for pat in _SECRET_ERROR_PATTERNS:
         cleaned = pat.sub("[REDACTED]", cleaned)
     return cleaned[:180]
+
+
+def _default_http_json_get(url: str, headers: dict[str, str]) -> dict[str, Any]:
+    req = urllib.request.Request(url, headers=headers, method="GET")  # noqa: S310
+    try:
+        with urllib.request.urlopen(req, timeout=4.0) as resp:  # noqa: S310
+            raw = resp.read().decode("utf-8")
+            parsed = json.loads(raw)
+            return dict(parsed) if isinstance(parsed, Mapping) else {"data": parsed}
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="ignore")[:140]
+        raise RuntimeError(f"HTTP {exc.code}: {body or exc.reason}") from exc
+
+
+def _default_http_json_post(
+    url: str,
+    payload: dict[str, Any],
+    headers: dict[str, str],
+) -> dict[str, Any]:
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST")  # noqa: S310
+    try:
+        with urllib.request.urlopen(req, timeout=5.0) as resp:  # noqa: S310
+            raw = resp.read().decode("utf-8")
+            parsed = json.loads(raw)
+            return dict(parsed) if isinstance(parsed, Mapping) else {"data": parsed}
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="ignore")[:140]
+        raise RuntimeError(f"HTTP {exc.code}: {body or exc.reason}") from exc
+
+
+def _curated_openrouter_catalog() -> OpenRouterModelCatalog:
+    return OpenRouterModelCatalog(
+        source="fallback_curated",
+        fetched_at_utc=datetime.now(UTC),
+        system1_models=[
+            AIModelOption(model_id=mid, display_name=label, category="system1_decision")
+            for mid, label in _CURATED_SYSTEM1_DECISION_MODELS
+        ],
+        system2_models=[
+            AIModelOption(model_id=mid, display_name=label, category="system2_llm")
+            for mid, label in _CURATED_SYSTEM2_LLM_MODELS
+        ],
+    )
+
+
+def _priority_rank(model_id: str, prefixes: tuple[str, ...]) -> int:
+    lowered = model_id.lower()
+    for idx, prefix in enumerate(prefixes):
+        if lowered.startswith(prefix):
+            return idx
+    return len(prefixes)
+
+
+def _parse_openrouter_models(
+    payload: Mapping[str, Any],
+    *,
+    category: AIModelCategory,
+    priority_prefixes: tuple[str, ...],
+    exclude_ids: frozenset[str] = frozenset(),
+    limit: int = 25,
+) -> list[AIModelOption]:
+    raw_items = payload.get("data")
+    if not isinstance(raw_items, list):
+        return []
+    seen: set[str] = set()
+    entries: list[tuple[int, int, AIModelOption]] = []
+    for order_idx, item in enumerate(raw_items):
+        if not isinstance(item, Mapping):
+            continue
+        model_id = str(item.get("id", "")).strip()
+        if not model_id or model_id in seen or model_id in exclude_ids:
+            continue
+        if model_id.endswith(_EXCLUDED_VARIANT_SUFFIXES):
+            continue
+        if category == "system2_llm":
+            out_mods = item.get("architecture", {})
+            if isinstance(out_mods, Mapping):
+                om = out_mods.get("output_modalities")
+                if isinstance(om, list) and om == ["decisions"]:
+                    continue
+        display_name = str(item.get("name") or model_id).strip()
+        seen.add(model_id)
+        entries.append(
+            (
+                _priority_rank(model_id, priority_prefixes),
+                order_idx,
+                AIModelOption(
+                    model_id=model_id,
+                    display_name=display_name,
+                    category=category,
+                ),
+            )
+        )
+    entries.sort(key=lambda tup: (tup[0], tup[1]))
+    return [tup[2] for tup in entries[:limit]]
 
 
 def format_litellm_model(provider: LLMProviderName, model_id: str) -> str:
@@ -409,6 +551,8 @@ class LiteLLMGateway:
         *,
         mock_provider: MockLLMProvider | None = None,
         completion_fn: CompletionCallable | None = None,
+        http_json_get: HttpJsonGetCallable | None = None,
+        http_json_post: HttpJsonPostCallable | None = None,
     ) -> None:
         self._routes: dict[TaskType, LLMRouteConfig] = dict(DEFAULT_ROUTES)
         if routes is not None:
@@ -416,7 +560,118 @@ class LiteLLMGateway:
                 self._routes[task_type] = route
         self._mock_provider = mock_provider if mock_provider is not None else MockLLMProvider()
         self._completion_fn = completion_fn
+        self._http_json_get = http_json_get
+        self._http_json_post = http_json_post
         self._provider_test_cache: dict[LLMProviderName, AIProviderTestResponse] = {}
+        self._catalog_cache: tuple[float, OpenRouterModelCatalog] | None = None
+
+    def _heal_openrouter_routes(self, catalog: OpenRouterModelCatalog) -> None:
+        if catalog.source != "live_catalog":
+            return
+        s1_ids = {m.model_id for m in catalog.system1_models}
+        s2_ids = {m.model_id for m in catalog.system2_models}
+
+        triage = self._routes.get("triage")
+        if (
+            triage is not None
+            and triage.provider == "openrouter"
+            and catalog.system1_models
+            and triage.model_id not in s1_ids
+        ):
+            self._routes["triage"] = triage.model_copy(
+                update={"model_id": catalog.system1_models[0].model_id}
+            )
+
+        vision = self._routes.get("chart_vision")
+        if (
+            vision is not None
+            and vision.provider == "openrouter"
+            and catalog.system2_models
+            and vision.model_id not in s2_ids
+        ):
+            self._routes["chart_vision"] = vision.model_copy(
+                update={"model_id": catalog.system2_models[0].model_id}
+            )
+
+        eod = self._routes.get("eod_review")
+        if (
+            eod is not None
+            and eod.provider == "openrouter"
+            and catalog.system2_models
+            and eod.model_id not in s2_ids
+        ):
+            self._routes["eod_review"] = eod.model_copy(
+                update={"model_id": catalog.system2_models[0].model_id}
+            )
+
+    async def get_openrouter_model_catalog(
+        self,
+        *,
+        force_refresh: bool = False,
+    ) -> OpenRouterModelCatalog:
+        """Fetch live OpenRouter decision and chat models with curated offline fallback."""
+        now_mono = time.monotonic()
+        if (
+            not force_refresh
+            and self._catalog_cache is not None
+            and (now_mono - self._catalog_cache[0]) < _CATALOG_TTL_SECONDS
+        ):
+            return self._catalog_cache[1]
+
+        if (
+            (self._completion_fn is not None and self._http_json_get is None)
+            or os.environ.get("FASTPATH_OFFLINE_CATALOG") == "1"
+        ):
+            fallback = _curated_openrouter_catalog()
+            self._catalog_cache = (now_mono, fallback)
+            return fallback
+
+        get_fn = self._http_json_get or _default_http_json_get
+        headers: dict[str, str] = {"Accept": "application/json"}
+        api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        decisions_url = f"{_OPENROUTER_BASE_URL}/models?output_modalities=decisions"
+        chat_url = (
+            f"{_OPENROUTER_BASE_URL}/models"
+            "?endpoints=/api/v1/chat/completions&sort=most-popular&limit=40"
+        )
+        try:
+            decisions_raw, chat_raw = await asyncio.gather(
+                asyncio.to_thread(get_fn, decisions_url, headers),
+                asyncio.to_thread(get_fn, chat_url, headers),
+            )
+            system1_models = _parse_openrouter_models(
+                decisions_raw,
+                category="system1_decision",
+                priority_prefixes=_SYSTEM1_PRIORITY_PREFIXES,
+                limit=25,
+            )
+            s1_id_set = frozenset(m.model_id for m in system1_models)
+            system2_models = _parse_openrouter_models(
+                chat_raw,
+                category="system2_llm",
+                priority_prefixes=_SYSTEM2_PRIORITY_PREFIXES,
+                exclude_ids=s1_id_set,
+                limit=30,
+            )
+            if not system1_models and not system2_models:
+                raise RuntimeError("OpenRouter returned empty model catalogs.")
+            curated = _curated_openrouter_catalog()
+            catalog = OpenRouterModelCatalog(
+                source="live_catalog",
+                fetched_at_utc=datetime.now(UTC),
+                system1_models=system1_models or curated.system1_models,
+                system2_models=system2_models or curated.system2_models,
+            )
+            self._heal_openrouter_routes(catalog)
+            self._catalog_cache = (now_mono, catalog)
+            return catalog
+        except Exception:
+            fallback = _curated_openrouter_catalog()
+            self._catalog_cache = (now_mono, fallback)
+            return fallback
 
     def list_routes(self) -> list[LLMRouteConfig]:
         """Return configured routes in canonical task order."""
@@ -618,6 +873,98 @@ class LiteLLMGateway:
                     "deterministic offline fallback until configured."
                 ),
             )
+
+        if provider_id == "openrouter" and (
+            self._completion_fn is None or self._http_json_get is not None
+        ):
+            api_key = os.environ.get(env_var, "").strip() if env_var else ""
+            get_fn = self._http_json_get or _default_http_json_get
+            post_fn = self._http_json_post or _default_http_json_post
+            auth_headers = {
+                "Authorization": f"Bearer {api_key}",
+                "Accept": "application/json",
+                "Content-Type": "application/json",
+            }
+            try:
+                await asyncio.to_thread(get_fn, f"{_OPENROUTER_BASE_URL}/key", auth_headers)
+            except Exception as exc:
+                return _finish(
+                    ok=False,
+                    status="unreachable",
+                    env_var_present=True,
+                    message=f"OpenRouter key check failed: {_sanitize_probe_error(str(exc))}",
+                )
+
+            catalog = await self.get_openrouter_model_catalog(force_refresh=True)
+            self._heal_openrouter_routes(catalog)
+            triage_route = self.get_route("triage")
+            vision_route = self.get_route("chart_vision")
+            verified_parts: list[str] = []
+            completion_fn = (
+                self._completion_fn if self._completion_fn is not None else litellm.acompletion
+            )
+
+            try:
+                if triage_route.provider == "openrouter":
+                    model_tested = triage_route.model_id
+                    dec_payload: dict[str, Any] = {
+                        "model": triage_route.model_id,
+                        "state": "MNQ 5m bar closed above 15m ORB high on 1.6x RVOL.",
+                        "questions": {
+                            "rvol_ok": {
+                                "type": "noul",
+                                "instructions": "Is RVOL greater than 1.0?",
+                            }
+                        },
+                    }
+                    dec_resp = await asyncio.to_thread(
+                        post_fn,
+                        f"{_OPENROUTER_BASE_URL}/decisions",
+                        dec_payload,
+                        auth_headers,
+                    )
+                    if not isinstance(dec_resp.get("answers"), Mapping):
+                        raise RuntimeError("Decisions API returned no answers map.")
+                    verified_parts.append(f"S1 {triage_route.model_id}")
+
+                if vision_route.provider == "openrouter":
+                    model_tested = vision_route.model_id
+                    result = completion_fn(
+                        model=format_litellm_model("openrouter", vision_route.model_id),
+                        messages=[{"role": "user", "content": "Reply ok"}],
+                        max_tokens=6,
+                        temperature=0.0,
+                        timeout=6.0,
+                        api_key=api_key,
+                        api_base=req.api_base,
+                    )
+                    if inspect.isawaitable(result):
+                        await result
+                    verified_parts.append(f"S2 {vision_route.model_id}")
+                elif triage_route.provider != "openrouter" and catalog.system2_models:
+                    model_tested = catalog.system2_models[0].model_id
+
+                summary_msg = (
+                    f"Connected ({' · '.join(verified_parts)})."
+                    if verified_parts
+                    else "OpenRouter key verified (both stages Off)."
+                )
+                return _finish(
+                    ok=True,
+                    status="verified",
+                    env_var_present=True,
+                    message=summary_msg,
+                )
+            except Exception as exc:
+                return _finish(
+                    ok=False,
+                    status="unreachable",
+                    env_var_present=True,
+                    message=(
+                        f"Model check failed ({model_tested}): "
+                        f"{_sanitize_probe_error(str(exc))}"
+                    ),
+                )
 
         completion_fn = (
             self._completion_fn if self._completion_fn is not None else litellm.acompletion

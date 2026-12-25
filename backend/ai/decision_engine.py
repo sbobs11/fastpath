@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 import os
 import time
-from collections.abc import Callable, Sequence
-from typing import Any
+import urllib.request
+from collections.abc import Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any
 
 from backend.core.patterns import ORBDetectionResult
 from backend.core.schemas import (
@@ -19,7 +20,76 @@ from backend.core.schemas import (
     OHLCVBar,
 )
 
+if TYPE_CHECKING:
+    from backend.ai.gateway import LiteLLMGateway
+
 HttpCaller = Callable[[str, dict[str, Any], dict[str, str]], dict[str, Any]]
+
+
+def _post_json_stdlib(
+    url: str,
+    payload: dict[str, Any],
+    headers: dict[str, str],
+) -> dict[str, Any]:
+    body = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")  # noqa: S310
+    with urllib.request.urlopen(req, timeout=3.5) as resp:  # noqa: S310
+        raw = resp.read().decode("utf-8")
+        parsed = json.loads(raw)
+        return dict(parsed) if isinstance(parsed, Mapping) else {}
+
+
+def _parse_decisions_api_answers(answers_raw: Any) -> list[DecisionAnswer]:
+    if isinstance(answers_raw, list) and answers_raw:
+        return [DecisionAnswer.model_validate(item) for item in answers_raw]
+    if not isinstance(answers_raw, Mapping):
+        return []
+    parsed: list[DecisionAnswer] = []
+    for qid, entry in answers_raw.items():
+        if not isinstance(entry, Mapping):
+            continue
+        ans_type = str(entry.get("type", ""))
+        if ans_type == "noul" and isinstance(entry.get("noul"), (int, float)):
+            p_true = _clamp_prob(float(entry["noul"]))
+            conf_raw = entry.get("confidence")
+            conf = (
+                _clamp_prob(float(conf_raw))
+                if isinstance(conf_raw, (int, float))
+                else _clamp_prob(max(p_true, 1.0 - p_true))
+            )
+            parsed.append(
+                DecisionAnswer(
+                    question_id=str(qid),
+                    kind="noul",
+                    probability_true=p_true,
+                    confidence=conf,
+                )
+            )
+        elif ans_type == "choice" and isinstance(entry.get("choice"), str):
+            probs_raw = entry.get("probabilities")
+            opt_probs: dict[str, float] = {}
+            if isinstance(probs_raw, Mapping):
+                opt_probs = {
+                    str(k): round(max(0.0, min(1.0, float(v))), 4)
+                    for k, v in probs_raw.items()
+                    if isinstance(v, (int, float))
+                }
+            conf_raw = entry.get("confidence")
+            conf = (
+                _clamp_prob(float(conf_raw))
+                if isinstance(conf_raw, (int, float))
+                else _clamp_prob(opt_probs.get(str(entry["choice"]), 0.7))
+            )
+            parsed.append(
+                DecisionAnswer(
+                    question_id=str(qid),
+                    kind="choice",
+                    selected_option=str(entry["choice"]),
+                    option_probabilities=opt_probs,
+                    confidence=conf,
+                )
+            )
+    return parsed
 
 
 def build_setup_questions(
@@ -164,11 +234,13 @@ class DecisionEngine:
         api_key_env_var: str = "OPENROUTER_API_KEY",
         local_base_url: str = "http://127.0.0.1:8080/v1",
         http_caller: HttpCaller | None = None,
+        gateway: LiteLLMGateway | None = None,
     ) -> None:
         self.driver = driver
         self.api_key_env_var = api_key_env_var
         self.local_base_url = local_base_url.rstrip("/")
         self._http_caller = http_caller
+        self._gateway = gateway
 
     def evaluate_setup_context(
         self,
@@ -195,11 +267,101 @@ class DecisionEngine:
                 unexpected_news_repricing=True,
             )
 
-        if active_driver == "offline_deterministic":
+        triage_route = self._gateway.get_route("triage") if self._gateway is not None else None
+        use_gateway_openrouter = (
+            driver_override is None
+            and self.driver == "offline_deterministic"
+            and triage_route is not None
+            and triage_route.provider == "openrouter"
+        )
+
+        if active_driver == "offline_deterministic" and not use_gateway_openrouter:
             return _offline_evaluate(
                 bars,
                 result,
                 "offline_deterministic",
+                started,
+                pattern_id=pattern_id,
+                unexpected_news_repricing=unexpected_news_repricing,
+            )
+
+        if use_gateway_openrouter and triage_route is not None:
+            env_name = triage_route.api_key_env_var or self.api_key_env_var
+            api_key = os.environ.get(env_name, "").strip()
+            if not api_key:
+                return _offline_evaluate(
+                    bars,
+                    result,
+                    "openrouter:offline_fallback",
+                    started,
+                    pattern_id=pattern_id,
+                    unexpected_news_repricing=unexpected_news_repricing,
+                )
+            caller = self._http_caller or _post_json_stdlib
+            endpoint = "https://openrouter.ai/api/v1/decisions"
+            headers = {
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "Authorization": f"Bearer {api_key}",
+            }
+            model_id = triage_route.model_id
+            state_summary = json.dumps(
+                {
+                    "symbol": symbol,
+                    "pattern_id": pattern_id,
+                    "direction": result.direction,
+                    "vwap": result.vwap,
+                    "rvol": result.rvol,
+                    "atr": result.atr,
+                    "last_bar": bars[-1].model_dump(mode="json") if bars else {},
+                }
+            )
+            payload: dict[str, Any] = {
+                "model": model_id,
+                "state": state_summary,
+                "questions": {
+                    "q_wick_trap": {
+                        "type": "noul",
+                        "instructions": questions[0].prompt,
+                    },
+                    "q_trend_aligned": {
+                        "type": "noul",
+                        "instructions": questions[1].prompt,
+                    },
+                    "q_regime": {
+                        "type": "choice",
+                        "instructions": questions[2].prompt,
+                        "criteria": {
+                            "trend_expansion": "Clean directional expansion with volume",
+                            "range_chop": "Overlapping rotational chop inside range",
+                            "high_volatility": "Wide-range volatility expansion",
+                        },
+                    },
+                },
+            }
+            try:
+                raw = caller(endpoint, payload, headers)
+                answers = _parse_decisions_api_answers(raw.get("answers"))
+                usage = raw.get("usage", {})
+                if answers:
+                    elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
+                    in_toks = (
+                        int(usage.get("input_tokens", usage.get("prompt_tokens", 0)))
+                        if isinstance(usage, Mapping)
+                        else 0
+                    )
+                    return DecisionBatchResult(
+                        provider_used=f"openrouter:{model_id}",
+                        latency_ms=elapsed_ms,
+                        input_tokens=in_toks,
+                        answers=answers,
+                    )
+            except Exception:
+                pass
+            return _offline_evaluate(
+                bars,
+                result,
+                "openrouter:fallback",
                 started,
                 pattern_id=pattern_id,
                 unexpected_news_repricing=unexpected_news_repricing,
@@ -220,20 +382,20 @@ class DecisionEngine:
         endpoint = (
             f"{self.local_base_url}/chat/completions"
             if active_driver == "neohorse_local"
-            else "https://openrouter.ai/api/v1/chat/completions"
+            else "https://openrouter.ai/api/v1/decisions"
         )
-        headers: dict[str, str] = {"Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
 
         model_id = (
             "neohorse/jev-4b"
             if active_driver == "neohorse_local"
-            else "google/gemini-2.0-flash-lite-001"
+            else "google/gemini-decision-2"
             if active_driver == "flash_fallback"
-            else "typesafe/jev-1.14"
+            else "typesafe/jev-1.16"
         )
-        payload: dict[str, Any] = {
+        payload = {
             "model": model_id,
             "max_tokens": 1,
             "temperature": 0.0,
@@ -261,15 +423,14 @@ class DecisionEngine:
         }
         try:
             raw = self._http_caller(endpoint, payload, headers)
-            answers_raw = raw.get("answers", [])
+            answers = _parse_decisions_api_answers(raw.get("answers"))
             usage = raw.get("usage", {})
-            if isinstance(answers_raw, list) and answers_raw:
-                answers = [DecisionAnswer.model_validate(item) for item in answers_raw]
+            if answers:
                 elapsed_ms = round((time.perf_counter() - started) * 1000.0, 3)
                 return DecisionBatchResult(
                     provider_used=f"{active_driver}:{model_id}",
                     latency_ms=elapsed_ms,
-                    input_tokens=int(usage.get("prompt_tokens", 0)),
+                    input_tokens=int(usage.get("prompt_tokens", usage.get("input_tokens", 0))),
                     answers=answers,
                 )
         except Exception:

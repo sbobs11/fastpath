@@ -1107,3 +1107,28 @@ class AIProviderTestResponse(BaseModel):
     env_var_present: bool
     message: str = Field(min_length=1)
 
+
+AIModelCategory = Literal["system1_decision", "system2_llm"]
+OpenRouterCatalogSource = Literal["live_catalog", "fallback_curated"]
+
+
+class AIModelOption(BaseModel):
+    """Selectable model entry returned from the live or fallback OpenRouter catalog."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    model_id: str = Field(min_length=1)
+    display_name: str = Field(min_length=1)
+    category: AIModelCategory
+
+
+class OpenRouterModelCatalog(BaseModel):
+    """Categorized OpenRouter catalog separating System-1 decision models from System-2 LLMs."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source: OpenRouterCatalogSource
+    fetched_at_utc: datetime
+    system1_models: list[AIModelOption] = Field(default_factory=list)
+    system2_models: list[AIModelOption] = Field(default_factory=list)
+

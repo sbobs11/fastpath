@@ -16,6 +16,7 @@ from backend.adapters.ibkr_paper import IBKRPaperAdapter
 from backend.adapters.mock_broker import MockBrokerAdapter
 from backend.adapters.tradingview_webhook import TradingViewWebhookAdapter
 from backend.ai.bear_critique import BearCritiqueEngine
+from backend.ai.decision_engine import DecisionEngine
 from backend.ai.gateway import LiteLLMGateway
 from backend.api.routes import AppContainer
 from backend.api.routes.analysis import router as analysis_router
@@ -152,7 +153,10 @@ def create_app(
     ibkr_paper = IBKRPaperAdapter.from_env()
     charting = TradingViewWebhookAdapter()
     risk_engine = RiskEngine()
-    setup_engine = SetupEngine(bear_critique_engine=BearCritiqueEngine(gateway=gateway))
+    setup_engine = SetupEngine(
+        decision_engine=DecisionEngine(gateway=gateway),
+        bear_critique_engine=BearCritiqueEngine(gateway=gateway),
+    )
     account_evaluator = AccountEvaluator()
     notification_dispatcher = NotificationDispatcher()
     mcp_manager = MCPClientManager(config_path=mcp_config_path)
@@ -165,6 +169,17 @@ def create_app(
         mcp_manager=mcp_manager,
     )
 
+    legacy_s1_slugs = {
+        "google/gemini-2.0-flash-lite-001",
+        "openai/gpt-4o-mini",
+        "anthropic/claude-3.5-haiku",
+    }
+    legacy_s2_slugs = {
+        "anthropic/claude-3.5-sonnet",
+        "google/gemini-2.0-flash-001",
+        "openai/gpt-4o",
+    }
+
     active_account_id = "acc-v1-primary"
     saved_routing_policy: PortfolioRoutingPolicy | None = None
     initial_routing_policy = PortfolioRoutingPolicy(
@@ -175,19 +190,38 @@ def create_app(
     with session_factory() as session:
         saved_routes = session.scalars(select(LLMRouteRow)).all()
         if saved_routes:
+            migrated_routes = False
             for route_row in saved_routes:
                 route = LLMRouteConfig.model_validate_json(route_row.payload_json)
+                if (
+                    route.provider == "openrouter"
+                    and route.task_type == "triage"
+                    and route.model_id in legacy_s1_slugs
+                ):
+                    route = route.model_copy(update={"model_id": "typesafe/jev-1.16"})
+                    route_row.payload_json = route.model_dump_json()
+                    migrated_routes = True
+                elif (
+                    route.provider == "openrouter"
+                    and route.task_type in {"chart_vision", "eod_review"}
+                    and route.model_id in legacy_s2_slugs
+                ):
+                    route = route.model_copy(update={"model_id": "anthropic/claude-sonnet-4.6"})
+                    route_row.payload_json = route.model_dump_json()
+                    migrated_routes = True
                 gateway.update_route(route)
+            if migrated_routes:
+                session.commit()
         elif os.environ.get("OPENROUTER_API_KEY", "").strip():
-            # Auto-route System 1 (triage) and System 2 (chart_vision / eod_review)
+            # Auto-route System 1 (decision engine) and System 2 (critique/vision LLM)
             # through OpenRouter when the server key is present and no overrides exist.
             gateway.update_route(
                 LLMRouteConfig(
                     task_type="triage",
                     provider="openrouter",
-                    model_id="google/gemini-2.0-flash-lite-001",
-                    temperature=0.1,
-                    max_tokens=768,
+                    model_id="typesafe/jev-1.16",
+                    temperature=0.0,
+                    max_tokens=64,
                     api_key_env_var="OPENROUTER_API_KEY",
                 )
             )
@@ -195,7 +229,7 @@ def create_app(
                 LLMRouteConfig(
                     task_type="chart_vision",
                     provider="openrouter",
-                    model_id="anthropic/claude-3.5-sonnet",
+                    model_id="anthropic/claude-sonnet-4.6",
                     temperature=0.1,
                     max_tokens=1024,
                     api_key_env_var="OPENROUTER_API_KEY",
@@ -205,7 +239,7 @@ def create_app(
                 LLMRouteConfig(
                     task_type="eod_review",
                     provider="openrouter",
-                    model_id="anthropic/claude-3.5-sonnet",
+                    model_id="anthropic/claude-sonnet-4.6",
                     temperature=0.2,
                     max_tokens=1536,
                     api_key_env_var="OPENROUTER_API_KEY",
