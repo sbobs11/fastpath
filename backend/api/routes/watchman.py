@@ -57,6 +57,7 @@ from backend.core.schemas import (
 )
 from backend.db.models import (
     AccountStateRow,
+    CustomStrategyRow,
     ProvenanceRow,
     RuleProfileRow,
     SessionBarRow,
@@ -1301,6 +1302,79 @@ def seed_demo_portfolio(container: ContainerDep) -> WatchmanStateResponse:
         max_portfolio_dollar_risk_usd=350.0,
         enable_rotation_queue=True,
     )
+    _persist_routing_policy(container, container.routing_policy)
+    return get_watchman_state(container)
+
+
+def _persist_routing_policy(container: AppContainer, policy: PortfolioRoutingPolicy) -> None:
+    with container.session_factory() as session:
+        session.merge(
+            CustomStrategyRow(
+                item_id="watchman_routing_policy",
+                kind="routing_policy",
+                payload_json=policy.model_dump_json(),
+            )
+        )
+        session.commit()
+
+
+@router.post("/watchman/accounts/reset-single-default", response_model=WatchmanStateResponse)
+def reset_single_default_account(container: ContainerDep) -> WatchmanStateResponse:
+    """Reset accounts back to the single primary JJ Simon 50K Evaluation account."""
+    now = datetime.now(UTC)
+    default_profile_id = (
+        "prop_jjsimon_50k_eval"
+        if "prop_jjsimon_50k_eval" in container.rule_profiles
+        else "prop_topstep_50k"
+        if "prop_topstep_50k" in container.rule_profiles
+        else next(iter(container.rule_profiles.keys()), "prop_jjsimon_50k_eval")
+    )
+    label = (
+        container.rule_profiles[default_profile_id].display_name
+        if default_profile_id in container.rule_profiles
+        else "JJ Simon 50K Eval (1.5R Pass-Speed)"
+    )
+    default_acc = AccountState(
+        account_id="acc-v1-primary",
+        label=label,
+        rule_profile_id=default_profile_id,
+        account_stage="EVAL_FRESH",
+        enabled_for_scanning=True,
+        priority_rank=1,
+        current_balance_usd=50000.0,
+        high_water_mark_usd=50000.0,
+        realized_daily_pnl_usd=0.0,
+        unrealized_open_pnl_usd=0.0,
+        distance_to_drawdown_floor_usd=2000.0,
+        remaining_daily_loss_usd=1000.0,
+        remaining_to_target_usd=3000.0,
+        display_currency="USD_WITH_CAD",
+        fx_usd_to_cad_display=1.38,
+    )
+    with container.session_factory() as session:
+        existing = session.scalars(select(AccountStateRow)).all()
+        for row in existing:
+            session.delete(row)
+        session.add(
+            AccountStateRow(
+                account_id=default_acc.account_id,
+                rule_profile_id=default_acc.rule_profile_id,
+                account_stage=default_acc.account_stage,
+                enabled_for_scanning=default_acc.enabled_for_scanning,
+                priority_rank=default_acc.priority_rank,
+                updated_at_utc=now,
+                payload_json=default_acc.model_dump_json(),
+            )
+        )
+        session.commit()
+
+    container.active_account_id = default_acc.account_id
+    container.routing_policy = PortfolioRoutingPolicy(
+        mode="single_active",
+        max_correlated_accounts_per_setup=1,
+        enable_rotation_queue=False,
+    )
+    _persist_routing_policy(container, container.routing_policy)
     return get_watchman_state(container)
 
 
@@ -1315,6 +1389,7 @@ def update_routing_policy(
     payload: PortfolioRoutingPolicy,
     container: ContainerDep,
 ) -> PortfolioRoutingPolicy:
-    """Update the active PortfolioRoutingPolicy for single vs. multi-account routing."""
+    """Update and persist the active PortfolioRoutingPolicy."""
     container.routing_policy = payload
+    _persist_routing_policy(container, payload)
     return payload

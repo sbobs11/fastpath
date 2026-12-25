@@ -761,7 +761,7 @@ class AccountEvaluator:
         base_budget = max(0.0, min(target_budget, remaining_daily, remaining_dd))
         if (
             setup.pattern_id in {"opening_drive_bos", "fair_price_reversion"}
-            and profile.eval_target_r_multiple == 2.0
+            and profile.eval_target_r_multiple >= 1.5
         ):
             applied_r = setup.reference_r_multiples[0]
         else:

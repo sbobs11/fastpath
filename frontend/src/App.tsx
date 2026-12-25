@@ -20,6 +20,7 @@ import {
   importRuleProfileYaml,
   openActivePosition,
   recordTradeOutcome,
+  resetSingleDefaultAccount,
   seedDemoPortfolio,
   stageIbkrPaperPlan,
   testAiProviderConnection,
@@ -53,6 +54,27 @@ import {
   TradeOutcome,
 } from "./types/contracts";
 
+export interface SimulationSummary {
+  fixtureId: WatchmanFixtureId;
+  scenarioLabel: string;
+  scopeUsed: "scenario_detector" | "armed_playbook";
+  detected: boolean;
+  accountPlansCount: number;
+  actionablePlansCount: number;
+  headline: string;
+  detail: string;
+}
+
+const FIXTURE_LABELS: Record<WatchmanFixtureId, string> = {
+  mnq_5m_opening_drive_high_vol: "09:40 ET · High-Vol Opening Drive BOS",
+  mnq_5m_fair_price_reversion: "10:05 ET · Fair Price Anchor Reversion",
+  mnq_5m_wick_trap_chop: "09:50 ET · 55% Rejection Wick Trap",
+  nq_5m_wide_atr_downshift: "Wide ATR E-mini NQ → Micro MNQ Downshift",
+  mnq_5m_orb_clean: "10:05 ET · Clean 15m ORB Breakout",
+  mnq_5m_vwap_reclaim: "10:05 ET · VWAP Reclaim",
+  mnq_5m_bull_flag: "10:05 ET · Bull Flag Continuation",
+};
+
 const PLAYBOOK_PRESETS: Record<SessionPlaybookPreset, ClassicPatternId[]> = {
   jjsimon_full_session: ["opening_drive_bos", "fair_price_reversion"],
   classic_momentum: ["orb_15m", "vwap_reclaim", "bull_flag"],
@@ -67,9 +89,9 @@ const PLAYBOOK_PRESETS: Record<SessionPlaybookPreset, ClassicPatternId[]> = {
 };
 
 const FALLBACK_PROFILE: RuleProfile = {
-  profile_id: "prop_topstep_50k",
-  firm_name: "Topstep",
-  display_name: "Topstep 50K Combine",
+  profile_id: "prop_jjsimon_50k_eval",
+  firm_name: "Topstep / EOD 50K",
+  display_name: "JJ Simon 50K Eval (1.5R Pass-Speed)",
   profile_type: "prop_firm_guardrails",
   platform_target: "topstepx",
   account_currency: "USD",
@@ -80,15 +102,18 @@ const FALLBACK_PROFILE: RuleProfile = {
   daily_loss_mode: "soft_daily_pause",
   profit_target_usd: 3000.0,
   consistency_cap_pct: 50.0,
-  default_risk_per_trade_usd: 150.0,
-  eval_target_r_multiple: 2.0,
+  default_risk_per_trade_usd: 500.0,
+  eval_target_r_multiple: 1.5,
   min_reward_to_risk: 1.2,
   min_contracts: 1,
-  max_micro_contracts: 10,
+  max_micro_contracts: 15,
   max_mini_contracts: 2,
   max_concurrent_positions: 1,
   scaling_tiers: [],
   mandatory_flatten_time_et: "16:45",
+  session_cutoff_time_et: "11:00",
+  max_trades_per_day: 4,
+  max_consecutive_losses_per_day: 2,
   near_target_threshold_usd: 500.0,
   funded_near_floor_buffer_usd: 1000.0,
   min_winning_days_for_payout: 0,
@@ -99,18 +124,18 @@ const FALLBACK_PROFILE: RuleProfile = {
 
 const FALLBACK_ACCOUNT: AccountState = {
   account_id: "acc-v1-primary",
-  label: "Topstep 50K Combine",
-  rule_profile_id: "prop_topstep_50k",
+  label: "JJ Simon 50K Eval (1.5R Pass-Speed)",
+  rule_profile_id: "prop_jjsimon_50k_eval",
   account_stage: "EVAL_FRESH",
   enabled_for_scanning: true,
   priority_rank: 1,
-  current_balance_usd: 50400.0,
-  high_water_mark_usd: 50800.0,
-  realized_daily_pnl_usd: -150.0,
+  current_balance_usd: 50000.0,
+  high_water_mark_usd: 50000.0,
+  realized_daily_pnl_usd: 0.0,
   unrealized_open_pnl_usd: 0.0,
-  distance_to_drawdown_floor_usd: 1600.0,
-  remaining_daily_loss_usd: 850.0,
-  remaining_to_target_usd: 2600.0,
+  distance_to_drawdown_floor_usd: 2000.0,
+  remaining_daily_loss_usd: 1000.0,
+  remaining_to_target_usd: 3000.0,
   display_currency: "USD_WITH_CAD",
   fx_rate_to_account: 1.0,
   fx_usd_to_cad_display: 1.38,
@@ -137,9 +162,13 @@ export function App() {
 
   const [symbol, setSymbol] = useState<FuturesRootSymbol>("MNQ");
   const [timeframe, setTimeframe] = useState<SetupTimeframe>("5m");
-  const [patternId, setPatternId] = useState<ClassicPatternId>("orb_15m");
-  const [playbookPreset, setPlaybookPreset] = useState<SessionPlaybookPreset>("single_custom");
-  const [activePatternIds, setActivePatternIds] = useState<ClassicPatternId[]>(["orb_15m"]);
+  const [patternId, setPatternId] = useState<ClassicPatternId>("opening_drive_bos");
+  const [playbookPreset, setPlaybookPreset] =
+    useState<SessionPlaybookPreset>("jjsimon_full_session");
+  const [activePatternIds, setActivePatternIds] = useState<ClassicPatternId[]>([
+    "opening_drive_bos",
+    "fair_price_reversion",
+  ]);
   const [conflictPolicy, setConflictPolicy] = useState<ConflictResolutionPolicy>("stand_aside");
   const [requireSessionAnchor, setRequireSessionAnchor] = useState(false);
   const [anchorOverride, setAnchorOverride] = useState<SessionAnchorOverride | null>(null);
@@ -153,6 +182,11 @@ export function App() {
   const [isEvaluating, setIsEvaluating] = useState(false);
   const [whyOpen, setWhyOpen] = useState(false);
   const [newsDriftActive, setNewsDriftActive] = useState(false);
+  const [simScope, setSimScope] = useState<"scenario_detector" | "armed_playbook">(
+    "scenario_detector"
+  );
+  const [lastSimSummary, setLastSimSummary] = useState<SimulationSummary | null>(null);
+  const [sandboxOpenNonce, setSandboxOpenNonce] = useState(0);
   const [envelopeReceivedAtMs, setEnvelopeReceivedAtMs] = useState<number>(() => Date.now());
   const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
   const [expiredUnlocked, setExpiredUnlocked] = useState(false);
@@ -160,7 +194,7 @@ export function App() {
   const [envelope, setEnvelope] = useState<SetupEvaluationEnvelope | null>(null);
   const [inputBars, setInputBars] = useState<OHLCVBar[]>([]);
   const [heartbeat, setHeartbeat] = useState(
-    "Last close (10:10 ET): Inside 15m opening range — standing pat."
+    "Armed on JJ Simon Full Session (Opening Drive BOS + Fair Price Reversion) — waiting for next bar close."
   );
   const [alertTimeEt, setAlertTimeEt] = useState("10:15 ET");
   const [lastFixtureId, setLastFixtureId] = useState<WatchmanFixtureId | null>(null);
@@ -300,12 +334,16 @@ export function App() {
       forcePlaybook?: boolean;
       requireAnchorOverride?: boolean;
       overridePatch?: SessionAnchorOverride | null;
+      routingPolicyOverride?: PortfolioRoutingPolicy;
+      scopeOverride?: "scenario_detector" | "armed_playbook";
     }
   ) => {
     setIsEvaluating(true);
     setLastFixtureId(fixtureId);
     const effectiveStartIdx = opts?.startIdx ?? 0;
     setLastStartIdx(effectiveStartIdx);
+    const effectivePolicy = opts?.routingPolicyOverride ?? routingPolicy;
+    const effectiveScope = opts?.scopeOverride ?? simScope;
     const reqSymbol: FuturesRootSymbol =
       fixtureId === "nq_5m_wide_atr_downshift" ? "NQ" : symbol === "NQ" ? "MNQ" : symbol;
     const reqPattern: ClassicPatternId =
@@ -322,13 +360,16 @@ export function App() {
                   fixtureId === "nq_5m_wide_atr_downshift"
                 ? "orb_15m"
                 : patternId;
-    const usePlaybookMode = activePatternIds.length > 1 || Boolean(opts?.forcePlaybook);
+    const usePlaybookMode =
+      Boolean(opts?.forcePlaybook) ||
+      (effectiveScope === "armed_playbook" && activePatternIds.length > 1);
     const defaultSliceLen = fixtureId === "mnq_5m_opening_drive_high_vol" ? 3 : 8;
     const useMultiAccount =
-      !accountOverride && routingPolicy.mode === "multi_account_tailored";
+      !accountOverride && effectivePolicy.mode === "multi_account_tailored";
     const resolvedOverride =
       opts?.overridePatch !== undefined ? opts.overridePatch : anchorOverride;
     const resolvedRequireAnchor = opts?.requireAnchorOverride ?? requireSessionAnchor;
+    const scenarioLabel = FIXTURE_LABELS[fixtureId];
     try {
       const res = await evaluateBarClose({
         symbol: reqSymbol,
@@ -346,7 +387,7 @@ export function App() {
         fixture_id: fixtureId,
         slice_len: defaultSliceLen,
         ...(useMultiAccount
-          ? { routing_policy: routingPolicy }
+          ? { routing_policy: effectivePolicy }
           : { account_state: accountOverride ?? activeAccount }),
       });
       setDataSource(res.source);
@@ -360,13 +401,37 @@ export function App() {
       }
       if (res.data.detected && res.data.envelope) {
         const nowMs = Date.now();
-        setEnvelope(res.data.envelope);
+        const env = res.data.envelope;
+        const plans = env.account_plans;
+        const actionablePlansCount = plans.filter(
+          (p) =>
+            (p.routing_decision === "EXECUTE_MANUAL" ||
+              p.routing_decision === "DOWNSIZED_FOR_STATE") &&
+            p.recommended_contracts >= 1
+        ).length;
+        setEnvelope(env);
         setEnvelopeReceivedAtMs(nowMs);
         setNowTickMs(nowMs);
         setExpiredUnlocked(false);
         setAlertTimeEt(fixtureId === "mnq_5m_opening_drive_high_vol" ? "09:40 ET" : "10:05 ET");
         setSymbol(reqSymbol);
-        if (useMultiAccount || routingPolicy.enable_rotation_queue) {
+        setLastSimSummary({
+          fixtureId,
+          scenarioLabel,
+          scopeUsed: usePlaybookMode ? "armed_playbook" : "scenario_detector",
+          detected: true,
+          accountPlansCount: plans.length,
+          actionablePlansCount,
+          headline:
+            plans.length >= 2
+              ? `${plans.length}-Account Fan-Out Complete · Multi-Copy Matrix Ready Above`
+              : `Setup Triggered (${env.setup.setup_grade}) · Verdict Card Ready Above`,
+          detail:
+            plans.length >= 2
+              ? `${actionablePlansCount} of ${plans.length} accounts actionable (${plans.length - actionablePlansCount} queued, skipped, or shielded) on ${env.setup.direction.toUpperCase()} ${env.setup.symbol}.`
+              : `${env.setup.direction.toUpperCase()} ${plans[0]?.recommended_contracts ?? 0}x ${plans[0]?.execution_symbol ?? env.setup.symbol} (${plans[0]?.routing_decision ?? "EVALUATED"}) — ${env.setup.pattern_id}.`,
+        });
+        if (useMultiAccount || effectivePolicy.enable_rotation_queue) {
           const stateRes = await fetchWatchmanState();
           if (stateRes.data.accounts && stateRes.data.accounts.length > 0) {
             setAccounts(stateRes.data.accounts);
@@ -386,6 +451,20 @@ export function App() {
         }
       } else {
         setEnvelope(null);
+        const patternMismatchNote =
+          usePlaybookMode && !activePatternIds.includes(reqPattern)
+            ? ` Note: your armed playbook (${activePatternIds.join(", ")}) does not include ${reqPattern}. Switch mode to "Test Scenario's Own Detector" to preview it.`
+            : "";
+        setLastSimSummary({
+          fixtureId,
+          scenarioLabel,
+          scopeUsed: usePlaybookMode ? "armed_playbook" : "scenario_detector",
+          detected: false,
+          accountPlansCount: 0,
+          actionablePlansCount: 0,
+          headline: "Guardrail / Veto Confirmed — Stood Aside (0 Contracts)",
+          detail: `${res.data.heartbeat_message}${patternMismatchNote}`,
+        });
       }
       await refreshOutcomesAndAnalytics();
     } finally {
@@ -445,7 +524,11 @@ export function App() {
   };
 
   const handleChangeAccountStage = async (stage: AccountStage) => {
-    const next: AccountState = { ...activeAccount, account_stage: stage };
+    const next: AccountState = {
+      ...activeAccount,
+      account_stage: stage,
+      auto_lifecycle_stage: false,
+    };
     const saved = await persistAccount(next);
     if (envelope && lastFixtureId) {
       await handleEvaluateFixture(lastFixtureId, saved);
@@ -784,7 +867,7 @@ export function App() {
     });
   };
 
-  const handleSeedDemoPortfolio = async () => {
+  const handleSeedDemoPortfolio = async (): Promise<PortfolioRoutingPolicy | null> => {
     const res = await seedDemoPortfolio();
     setDataSource(res.source);
     if (res.data.rule_profiles.length > 0) {
@@ -796,7 +879,49 @@ export function App() {
     }
     if (res.data.routing_policy) {
       setRoutingPolicy(res.data.routing_policy);
+      return res.data.routing_policy;
     }
+    return null;
+  };
+
+  const handleResetSingleAccount = async () => {
+    const res = await resetSingleDefaultAccount();
+    setDataSource(res.source);
+    if (res.data.rule_profiles.length > 0) {
+      setRuleProfiles(res.data.rule_profiles);
+    }
+    setActiveAccount(res.data.active_account);
+    if (res.data.accounts && res.data.accounts.length > 0) {
+      setAccounts(res.data.accounts);
+    }
+    if (res.data.routing_policy) {
+      setRoutingPolicy(res.data.routing_policy);
+    }
+    setEnvelope(null);
+    setLastSimSummary(null);
+    setHeartbeat(
+      "Switched back to single JJ Simon 50K Evaluation account — waiting for next bar close."
+    );
+  };
+
+  const handleLaunchFourAccountMatrixDemo = async (
+    fixtureId: WatchmanFixtureId = "mnq_5m_opening_drive_high_vol"
+  ) => {
+    setIbkrStageMessage(null);
+    const enabledCount = accounts.filter((a) => a.enabled_for_scanning).length;
+    let effectivePolicy = routingPolicy;
+    if (routingPolicy.mode !== "multi_account_tailored" || enabledCount < 2) {
+      const seededPolicy = await handleSeedDemoPortfolio();
+      if (seededPolicy) {
+        effectivePolicy = seededPolicy;
+      }
+    }
+    setActiveTab("live");
+    setSandboxOpenNonce((prev) => prev + 1);
+    await handleEvaluateFixture(fixtureId, undefined, {
+      routingPolicyOverride: effectivePolicy,
+      scopeOverride: "scenario_detector",
+    });
   };
 
   const handleUpdateRoutingPolicy = async (policy: PortfolioRoutingPolicy) => {
@@ -869,7 +994,11 @@ export function App() {
     }
   };
 
-  const handleUpdateLlmRoute = async (taskType: TaskType, provider: LLMProviderName) => {
+  const handleUpdateLlmRoute = async (
+    taskType: TaskType,
+    provider: LLMProviderName,
+    modelIdOverride?: string
+  ) => {
     const existing = llmRoutes.find((r) => r.task_type === taskType);
     const defaultModelMap: Record<LLMProviderName, string> = {
       mock:
@@ -878,7 +1007,10 @@ export function App() {
           : taskType === "eod_review"
             ? "mock/rockson-eod-v1"
             : "mock/rockson-triage-v1",
-      openrouter: "google/gemini-2.0-flash-lite-001",
+      openrouter:
+        taskType === "triage"
+          ? "google/gemini-2.0-flash-lite-001"
+          : "anthropic/claude-3.5-sonnet",
       gemini: "gemini-2.0-flash",
       anthropic: "claude-3-5-haiku-latest",
       openai: "gpt-4o-mini",
@@ -892,10 +1024,11 @@ export function App() {
       openai: "OPENAI_API_KEY",
       ollama: null,
     };
+    const resolvedModelId = modelIdOverride ?? defaultModelMap[provider];
     const nextRoute: LLMRouteConfig = {
       task_type: taskType,
       provider,
-      model_id: defaultModelMap[provider],
+      model_id: resolvedModelId,
       temperature: existing?.temperature ?? (taskType === "eod_review" ? 0.2 : 0.1),
       max_tokens: existing?.max_tokens ?? (taskType === "eod_review" ? 1536 : 1024),
       timeout_seconds: existing?.timeout_seconds ?? 15.0,
@@ -905,6 +1038,22 @@ export function App() {
     const res = await updateRoutingConfig(nextRoute);
     setDataSource(res.source);
     setLlmRoutes(res.data);
+    // Keep EOD Review aligned when user switches System 2 model/provider directly.
+    if (taskType === "chart_vision") {
+      const eodModel =
+        provider === "mock" ? "mock/rockson-eod-v1" : resolvedModelId;
+      const eodRes = await updateRoutingConfig({
+        task_type: "eod_review",
+        provider,
+        model_id: eodModel,
+        temperature: 0.2,
+        max_tokens: 1536,
+        timeout_seconds: 20.0,
+        api_base: provider === "ollama" ? existing?.api_base ?? null : null,
+        api_key_env_var: envVarMap[provider],
+      });
+      setLlmRoutes(eodRes.data);
+    }
     const refreshed = await fetchAiProviderStatuses();
     setAiStatuses(refreshed.data);
   };
@@ -1015,12 +1164,16 @@ export function App() {
             activeAccount={activeAccount}
             activeProfile={activeProfile}
             accounts={accounts}
+            routingPolicy={routingPolicy}
             envelope={envelope}
             inputBars={inputBars}
             heartbeatMessage={heartbeat}
             alertTimeEt={alertTimeEt}
             whyOpen={whyOpen}
             newsDriftActive={newsDriftActive}
+            simScope={simScope}
+            lastSimSummary={lastSimSummary}
+            sandboxOpenNonce={sandboxOpenNonce}
             remainingValiditySec={remainingValiditySec}
             expiredUnlocked={expiredUnlocked}
             ibkrStatus={ibkrStatus}
@@ -1028,6 +1181,10 @@ export function App() {
             onTogglePause={() => setIsLive((prev) => !prev)}
             onToggleWhy={() => setWhyOpen((prev) => !prev)}
             onToggleNewsDrift={() => setNewsDriftActive((prev) => !prev)}
+            onChangeSimScope={setSimScope}
+            onSeedDemoPortfolio={() => void handleSeedDemoPortfolio()}
+            onResetSingleAccount={() => void handleResetSingleAccount()}
+            onLaunchFourAccountMatrixDemo={(fid) => void handleLaunchFourAccountMatrixDemo(fid)}
             onApplyAnchorOverride={handleApplyAnchorOverride}
             onClearAnchorOverride={handleClearAnchorOverride}
             onSimulateLateStart={handleSimulateLateStart}
@@ -1096,7 +1253,11 @@ export function App() {
             onImportYaml={handleImportYaml}
             onUpsertAccount={handleUpsertAccount}
             onDeleteAccount={handleDeleteAccount}
-            onSeedDemoPortfolio={handleSeedDemoPortfolio}
+            onSeedDemoPortfolio={async () => {
+              await handleSeedDemoPortfolio();
+            }}
+            onResetSingleAccount={handleResetSingleAccount}
+            onLaunchFourAccountMatrixDemo={handleLaunchFourAccountMatrixDemo}
             onUpdateRoutingPolicy={handleUpdateRoutingPolicy}
             onTestAiProvider={handleTestAiProvider}
             onTestAllAiProviders={handleTestAllAiProviders}
@@ -1139,11 +1300,12 @@ export function App() {
         onExportCsv={() => void handleExportCsv()}
         onReset={() => {
           setEnvelope(null);
+          setLastSimSummary(null);
           void persistAccount({
             ...FALLBACK_ACCOUNT,
             rule_profile_id: activeAccount.rule_profile_id,
             label: activeProfile.display_name,
-            remaining_daily_loss_usd: Math.round(activeProfile.max_daily_loss_usd - 150),
+            remaining_daily_loss_usd: Math.round(activeProfile.max_daily_loss_usd),
           });
         }}
         onClose={() => setHistoryOpen(false)}

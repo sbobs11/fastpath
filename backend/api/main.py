@@ -98,14 +98,16 @@ def _load_rule_profiles(rule_profiles_dir: Path) -> dict[str, RuleProfile]:
 
 def _default_v1_account(rule_profiles: dict[str, RuleProfile]) -> AccountState:
     default_profile_id = (
-        "prop_topstep_50k"
+        "prop_jjsimon_50k_eval"
+        if "prop_jjsimon_50k_eval" in rule_profiles
+        else "prop_topstep_50k"
         if "prop_topstep_50k" in rule_profiles
-        else next(iter(rule_profiles.keys()), "prop_topstep_50k")
+        else next(iter(rule_profiles.keys()), "prop_jjsimon_50k_eval")
     )
     label = (
         rule_profiles[default_profile_id].display_name
         if default_profile_id in rule_profiles
-        else "Topstep 50K Combine"
+        else "JJ Simon 50K Eval (1.5R Pass-Speed)"
     )
     return AccountState(
         account_id="acc-v1-primary",
@@ -114,13 +116,13 @@ def _default_v1_account(rule_profiles: dict[str, RuleProfile]) -> AccountState:
         account_stage="EVAL_FRESH",
         enabled_for_scanning=True,
         priority_rank=1,
-        current_balance_usd=50400.0,
-        high_water_mark_usd=50800.0,
-        realized_daily_pnl_usd=-150.0,
+        current_balance_usd=50000.0,
+        high_water_mark_usd=50000.0,
+        realized_daily_pnl_usd=0.0,
         unrealized_open_pnl_usd=0.0,
-        distance_to_drawdown_floor_usd=1600.0,
-        remaining_daily_loss_usd=850.0,
-        remaining_to_target_usd=2600.0,
+        distance_to_drawdown_floor_usd=2000.0,
+        remaining_daily_loss_usd=1000.0,
+        remaining_to_target_usd=3000.0,
         display_currency="USD_WITH_CAD",
         fx_usd_to_cad_display=1.38,
     )
@@ -164,11 +166,51 @@ def create_app(
     )
 
     active_account_id = "acc-v1-primary"
+    saved_routing_policy: PortfolioRoutingPolicy | None = None
+    initial_routing_policy = PortfolioRoutingPolicy(
+        mode="single_active",
+        max_correlated_accounts_per_setup=1,
+        enable_rotation_queue=False,
+    )
     with session_factory() as session:
         saved_routes = session.scalars(select(LLMRouteRow)).all()
-        for route_row in saved_routes:
-            route = LLMRouteConfig.model_validate_json(route_row.payload_json)
-            gateway.update_route(route)
+        if saved_routes:
+            for route_row in saved_routes:
+                route = LLMRouteConfig.model_validate_json(route_row.payload_json)
+                gateway.update_route(route)
+        elif os.environ.get("OPENROUTER_API_KEY", "").strip():
+            # Auto-route System 1 (triage) and System 2 (chart_vision / eod_review)
+            # through OpenRouter when the server key is present and no overrides exist.
+            gateway.update_route(
+                LLMRouteConfig(
+                    task_type="triage",
+                    provider="openrouter",
+                    model_id="google/gemini-2.0-flash-lite-001",
+                    temperature=0.1,
+                    max_tokens=768,
+                    api_key_env_var="OPENROUTER_API_KEY",
+                )
+            )
+            gateway.update_route(
+                LLMRouteConfig(
+                    task_type="chart_vision",
+                    provider="openrouter",
+                    model_id="anthropic/claude-3.5-sonnet",
+                    temperature=0.1,
+                    max_tokens=1024,
+                    api_key_env_var="OPENROUTER_API_KEY",
+                )
+            )
+            gateway.update_route(
+                LLMRouteConfig(
+                    task_type="eod_review",
+                    provider="openrouter",
+                    model_id="anthropic/claude-3.5-sonnet",
+                    temperature=0.2,
+                    max_tokens=1536,
+                    api_key_env_var="OPENROUTER_API_KEY",
+                )
+            )
 
         custom_rows = session.scalars(select(CustomStrategyRow)).all()
         for custom_row in custom_rows:
@@ -178,6 +220,10 @@ def create_app(
             elif custom_row.kind == "risk_profile":
                 profile = AccountRiskProfile.model_validate_json(custom_row.payload_json)
                 risk_profiles[profile.profile_id] = profile
+            elif custom_row.kind == "routing_policy":
+                saved_routing_policy = PortfolioRoutingPolicy.model_validate_json(
+                    custom_row.payload_json
+                )
 
         custom_extensions = session.scalars(select(CustomExtensionRow)).all()
         for ext_row in custom_extensions:
@@ -193,7 +239,37 @@ def create_app(
             select(AccountStateRow).order_by(AccountStateRow.priority_rank)
         ).all()
         if existing_accounts:
+            if (
+                len(existing_accounts) == 1
+                and existing_accounts[0].account_id == "acc-v1-primary"
+                and existing_accounts[0].rule_profile_id == "prop_topstep_50k"
+                and "prop_jjsimon_50k_eval" in rule_profiles
+            ):
+                parsed_acc = AccountState.model_validate_json(existing_accounts[0].payload_json)
+                if (
+                    parsed_acc.trades_taken_today == 0
+                    and parsed_acc.active_position is None
+                    and parsed_acc.open_positions_count == 0
+                ):
+                    migrated = _default_v1_account(rule_profiles)
+                    existing_accounts[0].rule_profile_id = migrated.rule_profile_id
+                    existing_accounts[0].account_stage = migrated.account_stage
+                    existing_accounts[0].enabled_for_scanning = migrated.enabled_for_scanning
+                    existing_accounts[0].priority_rank = migrated.priority_rank
+                    existing_accounts[0].updated_at_utc = datetime.now(UTC)
+                    existing_accounts[0].payload_json = migrated.model_dump_json()
+                    session.commit()
             active_account_id = existing_accounts[0].account_id
+            enabled_existing = [r for r in existing_accounts if r.enabled_for_scanning]
+            if saved_routing_policy is not None:
+                initial_routing_policy = saved_routing_policy
+            elif len(enabled_existing) >= 2:
+                initial_routing_policy = PortfolioRoutingPolicy(
+                    mode="multi_account_tailored",
+                    max_correlated_accounts_per_setup=2,
+                    max_portfolio_dollar_risk_usd=350.0,
+                    enable_rotation_queue=True,
+                )
         else:
             default_acc = _default_v1_account(rule_profiles)
             active_account_id = default_acc.account_id
@@ -209,6 +285,8 @@ def create_app(
                 )
             )
             session.commit()
+            if saved_routing_policy is not None:
+                initial_routing_policy = saved_routing_policy
 
     mcp_server = FastPathMCPServer(
         extension_registry=extension_registry,
@@ -238,11 +316,7 @@ def create_app(
         rule_profiles=rule_profiles,
         active_account_id=active_account_id,
         notification_dispatcher=notification_dispatcher,
-        routing_policy=PortfolioRoutingPolicy(
-            mode="single_active",
-            max_correlated_accounts_per_setup=1,
-            enable_rotation_queue=False,
-        ),
+        routing_policy=initial_routing_policy,
     )
 
     extra_cors = [

@@ -58,10 +58,16 @@ interface ConfigureViewProps {
   onUpsertAccount?: (account: AccountState) => Promise<void>;
   onDeleteAccount?: (accountId: string) => Promise<void>;
   onSeedDemoPortfolio?: () => Promise<void>;
+  onResetSingleAccount?: () => Promise<void>;
+  onLaunchFourAccountMatrixDemo?: () => Promise<void>;
   onUpdateRoutingPolicy?: (policy: PortfolioRoutingPolicy) => Promise<void>;
   onTestAiProvider?: (providerId: LLMProviderName) => Promise<void>;
   onTestAllAiProviders?: () => Promise<void>;
-  onUpdateLlmRoute?: (taskType: TaskType, provider: LLMProviderName) => Promise<void>;
+  onUpdateLlmRoute?: (
+    taskType: TaskType,
+    provider: LLMProviderName,
+    modelIdOverride?: string
+  ) => Promise<void>;
 }
 
 const PATTERN_OPTIONS: ReadonlyArray<{ id: ClassicPatternId; label: string; hint: string }> = [
@@ -138,6 +144,8 @@ export function ConfigureView({
   onUpsertAccount,
   onDeleteAccount,
   onSeedDemoPortfolio,
+  onResetSingleAccount,
+  onLaunchFourAccountMatrixDemo,
   onUpdateRoutingPolicy,
   onTestAiProvider,
   onTestAllAiProviders,
@@ -146,6 +154,7 @@ export function ConfigureView({
   const armedIds = activePatternIds && activePatternIds.length > 0 ? activePatternIds : [patternId];
   const [configUnlocked, setConfigUnlocked] = useState(false);
   const [yamlOpen, setYamlOpen] = useState(false);
+  const [advancedAiOpen, setAdvancedAiOpen] = useState(false);
   const [yamlText, setYamlText] = useState(() => serializeRuleProfileYaml(activeProfile));
   const [isApplying, setIsApplying] = useState(false);
   const [newAccLabel, setNewAccLabel] = useState("");
@@ -546,8 +555,12 @@ export function ConfigureView({
               onChange={(ev) => onChangeAccountStage(ev.target.value as AccountStage)}
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
             >
-              <option value="PAPER_LEARNING">PAPER_LEARNING (Full 2.0R)</option>
-              <option value="EVAL_FRESH">EVAL_FRESH (Full 2.0R)</option>
+              <option value="PAPER_LEARNING">
+                PAPER_LEARNING (Full {activeProfile.eval_target_r_multiple.toFixed(1)}R)
+              </option>
+              <option value="EVAL_FRESH">
+                EVAL_FRESH (Full {activeProfile.eval_target_r_multiple.toFixed(1)}R)
+              </option>
               <option value="EVAL_NEAR_TARGET">EVAL_NEAR_TARGET (Consistency Cap)</option>
               <option value="FUNDED_NEAR_FLOOR">FUNDED_NEAR_FLOOR (Min Size Shield)</option>
               <option value="FUNDED_BUILDING_BUFFER">FUNDED_BUILDING_BUFFER</option>
@@ -663,16 +676,28 @@ export function ConfigureView({
               stage-aware sizing and rotation queuing.
             </p>
           </div>
-          {onSeedDemoPortfolio ? (
-            <button
-              id="btn-seed-portfolio"
-              type="button"
-              onClick={() => void onSeedDemoPortfolio()}
-              className="rounded-lg border border-emerald-500/60 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20"
-            >
-              Load 4-Account Prop Portfolio
-            </button>
-          ) : null}
+          <div className="flex flex-wrap items-center gap-2">
+            {onSeedDemoPortfolio ? (
+              <button
+                id="btn-seed-portfolio"
+                type="button"
+                onClick={() => void onSeedDemoPortfolio()}
+                className="rounded-lg border border-emerald-500/60 bg-emerald-500/10 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/20"
+              >
+                Load 4-Account Prop Portfolio
+              </button>
+            ) : null}
+            {onResetSingleAccount && accounts.length > 1 ? (
+              <button
+                id="btn-reset-single-account"
+                type="button"
+                onClick={() => void onResetSingleAccount()}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-300 hover:border-amber-400 hover:text-amber-200"
+              >
+                Reset to Single JJ Simon 50K
+              </button>
+            ) : null}
+          </div>
         </div>
 
         {routingPolicy && onUpdateRoutingPolicy ? (
@@ -813,6 +838,7 @@ export function ConfigureView({
                         void onUpsertAccount({
                           ...acc,
                           account_stage: ev.target.value as AccountStage,
+                          auto_lifecycle_stage: false,
                         });
                       }
                     }}
@@ -906,234 +932,497 @@ export function ConfigureView({
       </section>
       </fieldset>
 
-      {/* SECTION 3: AI PROVIDERS & CONNECTION HEALTH */}
+      {/* QUICK SIMULATOR SHORTCUT: PREVIEW 4-ACCOUNT MULTI-COPY MATRIX */}
+      {onLaunchFourAccountMatrixDemo ? (
+        <div
+          id="cfg-matrix-preview-card"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-xs sm:px-5"
+        >
+          <div className="space-y-0.5">
+            <div className="font-semibold text-emerald-100">
+              Multi-Copy Bracket Matrix Simulator
+            </div>
+            <p className="text-slate-300">
+              Loads 4 diverse prop accounts (Fresh Eval, Near-Target, Floor Shield, Payout-Ready)
+              and runs a JJ Simon Opening Drive so you can inspect every account state and Copy
+              Bracket button immediately.
+            </p>
+          </div>
+          <button
+            id="btn-preview-4acc-matrix"
+            type="button"
+            onClick={() => void onLaunchFourAccountMatrixDemo()}
+            className="shrink-0 rounded-lg border border-emerald-400 bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+          >
+            Load &amp; Test 4-Account Matrix →
+          </button>
+        </div>
+      ) : null}
+
+      {/* SECTION 3: AI GATEWAY — SYSTEM 1 & SYSTEM 2 VIA OPENROUTER */}
       <section
         id="section-ai-providers"
         aria-label="AI providers and connection health"
         className="space-y-5 rounded-xl border border-slate-800 bg-[#0c121e] p-6"
       >
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-50">
-              AI Providers &amp; Connection Health
-            </h2>
-            <p className="mt-0.5 text-xs text-slate-400">
-              Verify live provider connectivity without ever exposing secret values. Raw API keys
-              are never persisted — only uppercase env var names are checked on the server.
-            </p>
-          </div>
-          {onTestAllAiProviders ? (
-            <button
-              id="btn-test-all-ai"
-              type="button"
-              disabled={testingProviderId !== null}
-              onClick={() => void onTestAllAiProviders()}
-              className="shrink-0 rounded-lg border border-sky-500/70 bg-sky-500/15 px-3.5 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/25 disabled:opacity-40"
-            >
-              {testingProviderId === "all" ? "Testing All…" : "Test All Providers"}
-            </button>
-          ) : null}
-        </div>
-
         {(() => {
-          const verifiedCount = aiStatuses.filter((s) => s.status === "verified").length;
-          const activeLiveRoutes = llmRoutes.filter((r) => r.provider !== "mock");
-          const hasAnyVerifiedActive = activeLiveRoutes.some((r) =>
-            aiStatuses.some((s) => s.provider_id === r.provider && s.status === "verified")
+          const openrouterStatus = aiStatuses.find((s) => s.provider_id === "openrouter");
+          const mockStatus = aiStatuses.find((s) => s.provider_id === "mock");
+          const directStatuses = aiStatuses.filter(
+            (s) => s.provider_id !== "openrouter" && s.provider_id !== "mock"
           );
-          const allMock = activeLiveRoutes.length === 0;
-          return (
-            <div
-              id="ai-pipeline-health-banner"
-              className={`rounded-lg border px-3.5 py-2.5 text-xs ${
-                hasAnyVerifiedActive
-                  ? "border-emerald-500/45 bg-emerald-500/10 text-emerald-100"
-                  : allMock
-                    ? "border-sky-500/40 bg-sky-500/10 text-sky-100"
-                    : "border-amber-500/45 bg-amber-500/10 text-amber-100"
-              }`}
-            >
-              <strong className="font-mono">
-                {hasAnyVerifiedActive
-                  ? `Live AI Verified (${verifiedCount} provider${verifiedCount === 1 ? "" : "s"} active)`
-                  : allMock
-                    ? "Built-In Deterministic Engine Active (0 API Cost)"
-                    : "Live Route Selected — Connection Not Yet Verified"}
-              </strong>
-              <span className="ml-2 text-slate-300">
-                {allMock
-                  ? "All task routes run offline locally. Add a server API key env var and test below to switch to live LLM triage or chart vision."
-                  : "Click Test Connection on any provider below to confirm credentials and latency."}
-              </span>
-            </div>
-          );
-        })()}
+          const triageRoute = llmRoutes.find((r) => r.task_type === "triage");
+          const visionRoute = llmRoutes.find((r) => r.task_type === "chart_vision");
+          const system1Provider = triageRoute?.provider ?? "mock";
+          const system2Provider = visionRoute?.provider ?? "mock";
+          const system1On = system1Provider !== "mock";
+          const system2On = system2Provider !== "mock";
+          const system1Model =
+            triageRoute?.model_id ??
+            (system1Provider === "openrouter"
+              ? "google/gemini-2.0-flash-lite-001"
+              : "mock/rockson-triage-v1");
+          const system2Model =
+            visionRoute?.model_id ??
+            (system2Provider === "openrouter"
+              ? "anthropic/claude-3.5-sonnet"
+              : "mock/rockson-vision-v1");
 
-        {aiStatuses.length > 0 ? (
-          <div
-            id="ai-provider-status-grid"
-            className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2"
-          >
-            {aiStatuses.map((item) => {
-              const isTesting =
-                testingProviderId === "all" || testingProviderId === item.provider_id;
-              const badgeMeta: { label: string; cls: string } =
-                item.status === "verified"
+          const statusMetaFor = (item: AIProviderStatusItem): { label: string; cls: string } =>
+            item.status === "verified"
+              ? {
+                  label:
+                    item.latency_ms != null
+                      ? `Verified · ${Math.round(item.latency_ms)}ms`
+                      : "Verified",
+                  cls: "border-emerald-500/50 bg-emerald-500/15 text-emerald-200",
+                }
+              : item.status === "configured_untested"
+                ? {
+                    label: "Key Present · Untested",
+                    cls: "border-amber-500/50 bg-amber-500/15 text-amber-200",
+                  }
+                : item.status === "offline_mock"
                   ? {
-                      label:
-                        item.latency_ms != null
-                          ? `Verified · ${Math.round(item.latency_ms)}ms`
-                          : "Verified",
-                      cls: "border-emerald-500/50 bg-emerald-500/15 text-emerald-200",
+                      label: "Built-In Offline Ready",
+                      cls: "border-sky-500/50 bg-sky-500/15 text-sky-200",
                     }
-                  : item.status === "configured_untested"
+                  : item.status === "unreachable"
                     ? {
-                        label: "Key Present · Untested",
-                        cls: "border-amber-500/50 bg-amber-500/15 text-amber-200",
+                        label: "Unreachable",
+                        cls: "border-rose-500/50 bg-rose-500/15 text-rose-200",
                       }
-                    : item.status === "offline_mock"
-                      ? {
-                          label: "Built-In Offline Ready",
-                          cls: "border-sky-500/50 bg-sky-500/15 text-sky-200",
-                        }
-                      : item.status === "unreachable"
-                        ? {
-                            label: "Unreachable",
-                            cls: "border-rose-500/50 bg-rose-500/15 text-rose-200",
-                          }
-                        : {
-                            label: "Env Var Not Set",
-                            cls: "border-slate-700 bg-slate-900 text-slate-400",
-                          };
+                    : {
+                        label: "Env Var Not Set",
+                        cls: "border-slate-700 bg-slate-900 text-slate-400",
+                      };
 
-              return (
+          const s1Value =
+            system1Provider === "openrouter"
+              ? `openrouter::${system1Model}`
+              : system1Provider === "mock"
+                ? "mock::mock/rockson-triage-v1"
+                : `${system1Provider}::${system1Model}`;
+          const s2Value =
+            system2Provider === "openrouter"
+              ? `openrouter::${system2Model}`
+              : system2Provider === "mock"
+                ? "mock::mock/rockson-vision-v1"
+                : `${system2Provider}::${system2Model}`;
+
+          const renderStatusCard = (item: AIProviderStatusItem, subtitleOverride?: string) => {
+            const isTesting =
+              testingProviderId === "all" || testingProviderId === item.provider_id;
+            const badgeMeta = statusMetaFor(item);
+            return (
+              <div
+                key={item.provider_id}
+                id={`ai-card-${item.provider_id}`}
+                className="flex flex-col justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/75 p-3.5"
+              >
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <div className="font-semibold text-slate-100">
+                        {item.provider_id === "openrouter"
+                          ? "OpenRouter Unified Gateway"
+                          : item.provider_id === "mock"
+                            ? "Built-In Deterministic Engine"
+                            : item.display_name}
+                      </div>
+                      <div className="font-mono text-[11px] text-slate-500">
+                        {subtitleOverride ?? item.endpoint_hint}
+                      </div>
+                    </div>
+                    <span
+                      data-testid={`ai-status-${item.provider_id}`}
+                      className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold ${badgeMeta.cls}`}
+                    >
+                      {badgeMeta.label}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+                    {item.api_key_env_var ? (
+                      <span
+                        className={`rounded border px-1.5 py-0.5 ${
+                          item.env_var_present
+                            ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                            : "border-slate-700 bg-slate-900 text-slate-400"
+                        }`}
+                      >
+                        {item.api_key_env_var}: {item.env_var_present ? "SET" : "NOT SET"}
+                      </span>
+                    ) : (
+                      <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-slate-300">
+                        No key required (0 tokens)
+                      </span>
+                    )}
+                    {item.active_for_tasks.map((t) => (
+                      <span
+                        key={t}
+                        className="rounded border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 text-sky-200"
+                      >
+                        {t}
+                      </span>
+                    ))}
+                  </div>
+
+                  <p className="text-[11px] leading-relaxed text-slate-400">
+                    {item.status_detail}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2.5">
+                  <span className="font-mono text-[10px] text-slate-500">
+                    {item.last_tested_at_utc
+                      ? `Tested ${new Date(item.last_tested_at_utc).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                          second: "2-digit",
+                        })}`
+                      : "Not tested yet"}
+                  </span>
+                  {onTestAiProvider ? (
+                    <button
+                      id={`btn-test-ai-${item.provider_id}`}
+                      type="button"
+                      disabled={testingProviderId !== null}
+                      onClick={() => void onTestAiProvider(item.provider_id)}
+                      className="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-100 hover:border-emerald-500 disabled:opacity-40"
+                    >
+                      {isTesting
+                        ? "Testing…"
+                        : item.provider_id === "openrouter"
+                          ? "Test OpenRouter Connection"
+                          : "Test Connection"}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            );
+          };
+
+          const anyLiveOn = system1On || system2On;
+          const openRouterVerified = openrouterStatus?.status === "verified";
+
+          return (
+            <>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-50">
+                    AI Pipeline: System 1 &amp; System 2 (via OpenRouter)
+                  </h2>
+                  <p className="mt-0.5 text-xs text-slate-400">
+                    FastPath uses a 2-stage AI check (<strong className="text-slate-200">System 1</strong>{" "}
+                    fast trap filter + <strong className="text-slate-200">System 2</strong> bear-case
+                    critique). Both stages share your single{" "}
+                    <code className="text-emerald-300">OPENROUTER_API_KEY</code> — or drop cleanly
+                    to built-in math (<span className="font-mono">0</span> tokens) when switched OFF.
+                  </p>
+                </div>
+              </div>
+
+              {/* UNIFIED PIPELINE HEALTH BANNER */}
+              <div
+                id="ai-pipeline-health-banner"
+                className={`rounded-lg border px-3.5 py-2.5 text-xs ${
+                  anyLiveOn && openRouterVerified
+                    ? "border-emerald-500/45 bg-emerald-500/10 text-emerald-100"
+                    : anyLiveOn
+                      ? "border-amber-500/45 bg-amber-500/10 text-amber-100"
+                      : "border-sky-500/40 bg-sky-500/10 text-sky-100"
+                }`}
+              >
+                <strong className="font-mono">
+                  {!anyLiveOn
+                    ? "Both Systems OFF · Built-In Deterministic Math (0 API Cost)"
+                    : openRouterVerified
+                      ? `OpenRouter Active · System 1: ${system1On ? "ON" : "OFF"} · System 2: ${system2On ? "ON" : "OFF"}`
+                      : `OpenRouter Selected (S1: ${system1On ? "ON" : "OFF"} · S2: ${system2On ? "ON" : "OFF"}) — Untested`}
+                </strong>
+                <span className="ml-2 text-slate-300">
+                  {!anyLiveOn
+                    ? "Switch System 1 or System 2 ON after unlocking settings above to use live OpenRouter models."
+                    : openRouterVerified
+                      ? "Your single OpenRouter key is verified and powering the enabled stages below."
+                      : "Click Test OpenRouter Connection below to confirm your server key and latency."}
+                </span>
+              </div>
+
+              {/* PRIMARY CONNECTIONS: OPENROUTER + BUILT-IN FALLBACK */}
+              {aiStatuses.length > 0 ? (
                 <div
-                  key={item.provider_id}
-                  id={`ai-card-${item.provider_id}`}
-                  className="flex flex-col justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/75 p-3.5"
+                  id="ai-provider-status-grid"
+                  className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2"
                 >
-                  <div className="space-y-2">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
+                  {openrouterStatus
+                    ? renderStatusCard(
+                        openrouterStatus,
+                        "openrouter.ai/api/v1 · powers both System 1 & 2"
+                      )
+                    : null}
+                  {mockStatus
+                    ? renderStatusCard(
+                        mockStatus,
+                        "local fallback · runs automatically if AI is OFF"
+                      )
+                    : null}
+                </div>
+              ) : null}
+
+              {/* CLEAR SYSTEM 1 & SYSTEM 2 ON/OFF STAGE CARDS */}
+              <fieldset
+                disabled={!configUnlocked}
+                className={`m-0 space-y-3 border-t border-slate-800 pt-4 text-xs ${
+                  configUnlocked ? "opacity-100" : "opacity-65"
+                }`}
+              >
+                <legend className="mb-1 text-xs font-medium text-slate-300">
+                  System 1 &amp; System 2 Switches{" "}
+                  {configUnlocked ? "" : "(Click Unlock to Change Settings at top to edit)"}
+                </legend>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  {/* SYSTEM 1 CARD */}
+                  <div
+                    id="ai-system1-card"
+                    className={`space-y-2.5 rounded-xl border p-4 ${
+                      system1On
+                        ? "border-emerald-500/45 bg-emerald-500/5"
+                        : "border-slate-800 bg-slate-950/70"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
                       <div>
-                        <div className="font-semibold text-slate-100">{item.display_name}</div>
-                        <div className="font-mono text-[11px] text-slate-500">
-                          {item.endpoint_hint}
+                        <div className="font-semibold text-slate-100">
+                          System 1 · Fast Triage &amp; Trap Filter
                         </div>
+                        <p className="mt-0.5 text-[11px] text-slate-400">
+                          Runs on Stage 0 breakout closes to filter wick traps, fakeouts, and regime.
+                        </p>
                       </div>
                       <span
-                        data-testid={`ai-status-${item.provider_id}`}
-                        className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold ${badgeMeta.cls}`}
+                        data-testid="ai-system1-status"
+                        className={`shrink-0 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold ${
+                          system1On
+                            ? "border-emerald-400/50 bg-emerald-500/20 text-emerald-200"
+                            : "border-slate-700 bg-slate-900 text-slate-400"
+                        }`}
                       >
-                        {badgeMeta.label}
+                        {system1On ? "ON · LIVE AI" : "OFF · MATH"}
                       </span>
                     </div>
+                    <label htmlFor="cfg-system1-select" className="sr-only">
+                      System 1 model selection
+                    </label>
+                    <select
+                      id="cfg-system1-select"
+                      value={s1Value}
+                      onChange={(ev) => {
+                        const [prov, ...rest] = ev.target.value.split("::");
+                        const mod = rest.join("::");
+                        void onUpdateLlmRoute?.("triage", prov as LLMProviderName, mod);
+                      }}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-[11px] text-slate-100"
+                    >
+                      <option value="openrouter::google/gemini-2.0-flash-lite-001">
+                        ON · OpenRouter — Gemini 2.0 Flash-Lite (Fastest)
+                      </option>
+                      <option value="openrouter::openai/gpt-4o-mini">
+                        ON · OpenRouter — GPT-4o Mini
+                      </option>
+                      <option value="openrouter::anthropic/claude-3.5-haiku">
+                        ON · OpenRouter — Claude 3.5 Haiku
+                      </option>
+                      <option value="mock::mock/rockson-triage-v1">
+                        OFF · Built-In Deterministic Math (0 Tokens)
+                      </option>
+                      {system1Provider !== "openrouter" && system1Provider !== "mock" ? (
+                        <option value={s1Value}>
+                          ON · Direct {system1Provider} — {system1Model}
+                        </option>
+                      ) : null}
+                    </select>
+                  </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
-                      {item.api_key_env_var ? (
-                        <span
-                          className={`rounded border px-1.5 py-0.5 ${
-                            item.env_var_present
-                              ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
-                              : "border-slate-700 bg-slate-900 text-slate-400"
-                          }`}
+                  {/* SYSTEM 2 CARD */}
+                  <div
+                    id="ai-system2-card"
+                    className={`space-y-2.5 rounded-xl border p-4 ${
+                      system2On
+                        ? "border-emerald-500/45 bg-emerald-500/5"
+                        : "border-slate-800 bg-slate-950/70"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-slate-100">
+                          System 2 · Bear Critique &amp; Chart Vision
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-slate-400">
+                          Stress-tests setups passing System 1 (and powers EOD review notes).
+                        </p>
+                      </div>
+                      <span
+                        data-testid="ai-system2-status"
+                        className={`shrink-0 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold ${
+                          system2On
+                            ? "border-emerald-400/50 bg-emerald-500/20 text-emerald-200"
+                            : "border-slate-700 bg-slate-900 text-slate-400"
+                        }`}
+                      >
+                        {system2On ? "ON · LIVE AI" : "OFF · RULES"}
+                      </span>
+                    </div>
+                    <label htmlFor="cfg-system2-select" className="sr-only">
+                      System 2 model selection
+                    </label>
+                    <select
+                      id="cfg-system2-select"
+                      value={s2Value}
+                      onChange={(ev) => {
+                        const [prov, ...rest] = ev.target.value.split("::");
+                        const mod = rest.join("::");
+                        void onUpdateLlmRoute?.("chart_vision", prov as LLMProviderName, mod);
+                      }}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-[11px] text-slate-100"
+                    >
+                      <option value="openrouter::anthropic/claude-3.5-sonnet">
+                        ON · OpenRouter — Claude 3.5 Sonnet (Recommended)
+                      </option>
+                      <option value="openrouter::google/gemini-2.0-flash-001">
+                        ON · OpenRouter — Gemini 2.0 Flash
+                      </option>
+                      <option value="openrouter::openai/gpt-4o">
+                        ON · OpenRouter — GPT-4o
+                      </option>
+                      <option value="mock::mock/rockson-vision-v1">
+                        OFF · Built-In Rule Critique (0 Tokens)
+                      </option>
+                      {system2Provider !== "openrouter" && system2Provider !== "mock" ? (
+                        <option value={s2Value}>
+                          ON · Direct {system2Provider} — {system2Model}
+                        </option>
+                      ) : null}
+                    </select>
+                  </div>
+                </div>
+              </fieldset>
+
+              {/* COLLAPSED ADVANCED DIRECT PROVIDERS DRAWER */}
+              <div className="border-t border-slate-800 pt-3">
+                <button
+                  id="btn-toggle-advanced-ai"
+                  type="button"
+                  onClick={() => setAdvancedAiOpen((prev) => !prev)}
+                  className="text-xs font-medium text-slate-400 underline decoration-slate-700 underline-offset-4 hover:text-slate-200"
+                >
+                  {advancedAiOpen
+                    ? "Hide Advanced Direct Providers & Raw Task Routes"
+                    : "Advanced: Direct non-OpenRouter providers (Gemini / Anthropic / OpenAI / Local Ollama)"}
+                </button>
+
+                {advancedAiOpen ? (
+                  <div
+                    id="ai-advanced-panel"
+                    className="mt-4 space-y-4 rounded-xl border border-slate-800/80 bg-slate-950/50 p-4 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-slate-400">
+                        Optional direct keys if you ever bypass OpenRouter or run local Ollama.
+                      </p>
+                      {onTestAllAiProviders ? (
+                        <button
+                          id="btn-test-all-ai"
+                          type="button"
+                          disabled={testingProviderId !== null}
+                          onClick={() => void onTestAllAiProviders()}
+                          className="shrink-0 rounded-lg border border-sky-500/70 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/25 disabled:opacity-40"
                         >
-                          {item.api_key_env_var}: {item.env_var_present ? "SET" : "NOT SET"}
-                        </span>
-                      ) : (
-                        <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-slate-300">
-                          No key required
-                        </span>
-                      )}
-                      {item.active_for_tasks.map((t) => (
-                        <span
-                          key={t}
-                          className="rounded border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 text-sky-200"
-                        >
-                          {t}
-                        </span>
-                      ))}
+                          {testingProviderId === "all" ? "Testing All…" : "Test All Providers"}
+                        </button>
+                      ) : null}
                     </div>
 
-                    <p className="text-[11px] leading-relaxed text-slate-400">
-                      {item.status_detail}
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2.5">
-                    <span className="font-mono text-[10px] text-slate-500">
-                      {item.last_tested_at_utc
-                        ? `Tested ${new Date(item.last_tested_at_utc).toLocaleTimeString([], {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                            second: "2-digit",
-                          })}`
-                        : "Not tested yet"}
-                    </span>
-                    {onTestAiProvider ? (
-                      <button
-                        id={`btn-test-ai-${item.provider_id}`}
-                        type="button"
-                        disabled={testingProviderId !== null}
-                        onClick={() => void onTestAiProvider(item.provider_id)}
-                        className="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-100 hover:border-emerald-500 disabled:opacity-40"
-                      >
-                        {isTesting ? "Testing…" : "Test Connection"}
-                      </button>
+                    {directStatuses.length > 0 ? (
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        {directStatuses.map((item) => renderStatusCard(item))}
+                      </div>
                     ) : null}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        ) : null}
 
-        {/* Task-scoped routing dropdowns (gated by Unlock button) */}
-        <fieldset
-          disabled={!configUnlocked}
-          className={`m-0 space-y-3 border-t border-slate-800 pt-4 text-xs ${
-            configUnlocked ? "opacity-100" : "opacity-65"
-          }`}
-        >
-          <legend className="mb-1 text-xs font-medium text-slate-300">
-            Active Task Routing {configUnlocked ? "" : "(Unlock settings above to edit)"}
-          </legend>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            {(["triage", "chart_vision", "eod_review"] as const).map((task) => {
-              const current = llmRoutes.find((r) => r.task_type === task)?.provider ?? "mock";
-              const label =
-                task === "triage"
-                  ? "Stage 1 Triage"
-                  : task === "chart_vision"
-                    ? "Stage 2 Chart Vision"
-                    : "EOD Review";
-              return (
-                <div key={task}>
-                  <label
-                    htmlFor={`cfg-route-${task}`}
-                    className="mb-1 block font-medium text-slate-400"
-                  >
-                    {label}
-                  </label>
-                  <select
-                    id={`cfg-route-${task}`}
-                    value={current}
-                    onChange={(ev) =>
-                      void onUpdateLlmRoute?.(task, ev.target.value as LLMProviderName)
-                    }
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
-                  >
-                    <option value="mock">mock (Built-In Offline)</option>
-                    <option value="openrouter">openrouter</option>
-                    <option value="gemini">gemini</option>
-                    <option value="anthropic">anthropic</option>
-                    <option value="openai">openai</option>
-                    <option value="ollama">ollama (Local)</option>
-                  </select>
-                </div>
-              );
-            })}
-          </div>
-        </fieldset>
+                    <fieldset
+                      disabled={!configUnlocked}
+                      className={`m-0 space-y-3 border-t border-slate-800 pt-3 ${
+                        configUnlocked ? "opacity-100" : "opacity-65"
+                      }`}
+                    >
+                      <legend className="mb-1 text-xs font-medium text-slate-300">
+                        Raw Task Routing {configUnlocked ? "" : "(Unlock settings above to edit)"}
+                      </legend>
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                        {(["triage", "chart_vision", "eod_review"] as const).map((task) => {
+                          const current =
+                            llmRoutes.find((r) => r.task_type === task)?.provider ?? "mock";
+                          const label =
+                            task === "triage"
+                              ? "Stage 1 Triage"
+                              : task === "chart_vision"
+                                ? "Stage 2 Chart Vision"
+                                : "EOD Review";
+                          return (
+                            <div key={task}>
+                              <label
+                                htmlFor={`cfg-route-${task}`}
+                                className="mb-1 block font-medium text-slate-400"
+                              >
+                                {label}
+                              </label>
+                              <select
+                                id={`cfg-route-${task}`}
+                                value={current}
+                                onChange={(ev) =>
+                                  void onUpdateLlmRoute?.(task, ev.target.value as LLMProviderName)
+                                }
+                                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
+                              >
+                                <option value="mock">mock (Built-In Offline)</option>
+                                <option value="openrouter">openrouter</option>
+                                <option value="gemini">gemini</option>
+                                <option value="anthropic">anthropic</option>
+                                <option value="openai">openai</option>
+                                <option value="ollama">ollama (Local)</option>
+                              </select>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </fieldset>
+                  </div>
+                ) : null}
+              </div>
+            </>
+          );
+        })()}
 
         <div
           id="cfg-ibkr-status"

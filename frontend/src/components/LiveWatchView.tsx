@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { MultiAccountMatrix } from "./MultiAccountMatrix";
+import type { SimulationSummary } from "../App";
 import { IBKRStatusResponse, WatchmanFixtureId } from "../lib/apiClient";
 import { classifyCmeSession } from "../lib/marketSession";
 import {
@@ -7,6 +8,7 @@ import {
   ClassicPatternId,
   FuturesRootSymbol,
   OHLCVBar,
+  PortfolioRoutingPolicy,
   RuleProfile,
   SessionAnchorOverride,
   SessionContextTelemetry,
@@ -34,12 +36,16 @@ interface LiveWatchViewProps {
   activeAccount: AccountState;
   activeProfile: RuleProfile;
   accounts?: AccountState[];
+  routingPolicy?: PortfolioRoutingPolicy;
   envelope: SetupEvaluationEnvelope | null;
   inputBars: OHLCVBar[];
   heartbeatMessage: string;
   alertTimeEt: string;
   whyOpen: boolean;
   newsDriftActive?: boolean;
+  simScope?: "scenario_detector" | "armed_playbook";
+  lastSimSummary?: SimulationSummary | null;
+  sandboxOpenNonce?: number;
   remainingValiditySec?: number;
   expiredUnlocked?: boolean;
   ibkrStatus?: IBKRStatusResponse | null;
@@ -47,6 +53,10 @@ interface LiveWatchViewProps {
   onTogglePause: () => void;
   onToggleWhy: () => void;
   onToggleNewsDrift?: () => void;
+  onChangeSimScope?: (scope: "scenario_detector" | "armed_playbook") => void;
+  onSeedDemoPortfolio?: () => void;
+  onResetSingleAccount?: () => void;
+  onLaunchFourAccountMatrixDemo?: (fixtureId?: WatchmanFixtureId) => void;
   onApplyAnchorOverride?: (override: SessionAnchorOverride) => void;
   onClearAnchorOverride?: () => void;
   onSimulateLateStart?: () => void;
@@ -239,12 +249,16 @@ export function LiveWatchView({
   activeAccount,
   activeProfile,
   accounts = [],
+  routingPolicy,
   envelope,
   inputBars,
   heartbeatMessage,
   alertTimeEt,
   whyOpen,
   newsDriftActive = false,
+  simScope = "scenario_detector",
+  lastSimSummary = null,
+  sandboxOpenNonce = 0,
   remainingValiditySec = 180,
   expiredUnlocked = false,
   ibkrStatus,
@@ -252,6 +266,10 @@ export function LiveWatchView({
   onTogglePause,
   onToggleWhy,
   onToggleNewsDrift,
+  onChangeSimScope,
+  onSeedDemoPortfolio,
+  onResetSingleAccount,
+  onLaunchFourAccountMatrixDemo,
   onApplyAnchorOverride,
   onClearAnchorOverride,
   onSimulateLateStart,
@@ -286,6 +304,9 @@ export function LiveWatchView({
     anchorOverride?.orb_15m_high != null ? String(anchorOverride.orb_15m_high) : ""
   );
   const armedIds = activePatternIds && activePatternIds.length > 0 ? activePatternIds : [patternId];
+  const enabledAccounts = accounts.filter((a) => a.enabled_for_scanning);
+  const isMultiAccountActive =
+    routingPolicy?.mode === "multi_account_tailored" && enabledAccounts.length >= 2;
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -300,6 +321,12 @@ export function LiveWatchView({
       setAnchorDrawerOpen(true);
     }
   }, [sessionContext?.anchor_status]);
+
+  useEffect(() => {
+    if (sandboxOpenNonce > 0) {
+      setSandboxOpen(true);
+    }
+  }, [sandboxOpenNonce]);
 
   const periodMin = Number(timeframe.replace("m", "")) || 5;
   const periodSec = periodMin * 60;
@@ -499,6 +526,19 @@ export function LiveWatchView({
                           ? "Fair Price Reversion"
                           : "15m ORB"}
                 {htfEnabled ? " · +15m/1h context" : ""} · Alert &gt;= {minGrade}
+                {envelope
+                  ? ` · Active: ${
+                      envelope.setup.pattern_id === "vwap_reclaim"
+                        ? "VWAP Reclaim"
+                        : envelope.setup.pattern_id === "bull_flag"
+                          ? "Bull Flag"
+                          : envelope.setup.pattern_id === "opening_drive_bos"
+                            ? "Opening Drive BOS"
+                            : envelope.setup.pattern_id === "fair_price_reversion"
+                              ? "Fair Price Reversion"
+                              : "15m ORB"
+                    }`
+                  : ""}
               </p>
             </div>
 
@@ -537,6 +577,50 @@ export function LiveWatchView({
             />
           </div>
         </section>
+
+        {/* ACTIVE MULTI-ACCOUNT PORTFOLIO ROSTER STRIP */}
+        {isMultiAccountActive ? (
+          <section
+            id="live-portfolio-strip"
+            aria-label="Active multi-account portfolio"
+            className="space-y-2 border-b border-emerald-500/30 bg-emerald-500/5 px-5 py-3 text-xs sm:px-6"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono font-semibold text-emerald-200">
+                  Multi-Account Fan-Out Armed ({enabledAccounts.length} Accounts)
+                </span>
+                <span className="font-mono text-[11px] text-slate-400">
+                  Max {routingPolicy?.max_correlated_accounts_per_setup ?? 2} correlated · Risk cap
+                  ${routingPolicy?.max_portfolio_dollar_risk_usd ?? 350}
+                </span>
+              </div>
+              {!envelope && onLaunchFourAccountMatrixDemo ? (
+                <button
+                  id="btn-strip-sim-4acc"
+                  type="button"
+                  disabled={isEvaluating}
+                  onClick={() => onLaunchFourAccountMatrixDemo("mnq_5m_opening_drive_high_vol")}
+                  className="rounded-md border border-emerald-500/60 bg-emerald-500/15 px-2.5 py-1 font-mono text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-40"
+                >
+                  Simulate 4-Account Fan-Out →
+                </button>
+              ) : null}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {enabledAccounts.map((acc) => (
+                <span
+                  key={acc.account_id}
+                  data-testid={`portfolio-chip-${acc.account_id}`}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-950/90 px-2.5 py-0.5 font-mono text-[10px] text-slate-200"
+                >
+                  <span className="font-semibold text-slate-100">{acc.label}</span>
+                  <span className="text-slate-400">{acc.account_stage}</span>
+                </span>
+              ))}
+            </div>
+          </section>
+        ) : null}
 
         {/* ACTIVE IN-FLIGHT POSITION STRIP (SHOWN ONLY WHEN OPEN) */}
         {activeAccount.active_position ? (
@@ -1237,124 +1321,296 @@ export function LiveWatchView({
         </section>
       ) : null}
 
-      {/* EXPANDABLE PANEL 2: SIMULATION & OVERRIDE SANDBOX */}
+      {/* EXPANDABLE PANEL 2: GUIDED SIMULATION LAB */}
       {sandboxOpen ? (
         <section
           id="live-sandbox-panel"
           aria-label="Simulation and override sandbox"
-          className="space-y-3 rounded-xl border border-amber-500/35 bg-[#101219] p-4 text-xs sm:p-5"
+          className="space-y-4 rounded-xl border border-amber-500/35 bg-[#101219] p-4 text-xs sm:p-5"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+          {/* HEADER & INSTRUCTIONS */}
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="rounded-full border border-amber-500/50 bg-amber-500/15 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-amber-200">
-                Simulation &amp; Override Sandbox (Test Tools)
+                Guided Simulation Lab (Safe Offline Replays)
+              </span>
+              <span className="font-mono text-[11px] text-slate-400">
+                No live orders · tests exact math &amp; guardrails
               </span>
             </div>
-            <span className="text-slate-500">
-              Runs deterministic fixture replays without touching live markets.
-            </span>
+            <p className="text-slate-300">
+              1) Choose <strong>1 Account</strong> or <strong>4-Account Matrix</strong> below. 2)
+              Click any timestamped scenario card to preview a <strong>Verdict Card</strong>,{" "}
+              <strong>Multi-Copy Bracket Matrix</strong>, or <strong>Safety Veto</strong>.
+            </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              id="btn-eval-clean-orb"
-              type="button"
-              disabled={isEvaluating}
-              onClick={() => onEvaluateFixture("mnq_5m_orb_clean")}
-              className="rounded-lg border border-emerald-500/60 bg-emerald-500/10 px-3 py-1.5 font-medium text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-40"
-            >
-              {isEvaluating ? "Evaluating…" : "Replay Clean MNQ ORB"}
-            </button>
-            <button
-              id="btn-eval-wick-trap"
-              type="button"
-              disabled={isEvaluating}
-              onClick={() => {
-                setDetailsOpen(true);
-                onEvaluateFixture("mnq_5m_wick_trap_chop");
-              }}
-              className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-medium text-slate-200 hover:border-amber-500 disabled:opacity-40"
-            >
-              Replay Wick Trap
-            </button>
-            <button
-              id="btn-eval-wide-nq"
-              type="button"
-              disabled={isEvaluating}
-              onClick={() => onEvaluateFixture("nq_5m_wide_atr_downshift")}
-              className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-medium text-slate-200 hover:border-sky-500 disabled:opacity-40"
-            >
-              Replay Wide NQ (Downshift)
-            </button>
-            <button
-              id="btn-eval-vwap-reclaim"
-              type="button"
-              disabled={isEvaluating}
-              onClick={() => onEvaluateFixture("mnq_5m_vwap_reclaim")}
-              className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-medium text-slate-200 hover:border-emerald-500 disabled:opacity-40"
-            >
-              Replay VWAP Reclaim
-            </button>
-            <button
-              id="btn-eval-bull-flag"
-              type="button"
-              disabled={isEvaluating}
-              onClick={() => onEvaluateFixture("mnq_5m_bull_flag")}
-              className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-medium text-slate-200 hover:border-emerald-500 disabled:opacity-40"
-            >
-              Replay Bull Flag
-            </button>
-            <button
-              id="btn-eval-opening-drive"
-              type="button"
-              disabled={isEvaluating}
-              onClick={() => onEvaluateFixture("mnq_5m_opening_drive_high_vol")}
-              className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-medium text-slate-200 hover:border-sky-500 disabled:opacity-40"
-            >
-              Replay High-Vol Opening Drive (50/76)
-            </button>
-            <button
-              id="btn-eval-fair-price-rev"
-              type="button"
-              disabled={isEvaluating}
-              onClick={() => onEvaluateFixture("mnq_5m_fair_price_reversion")}
-              className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-medium text-slate-200 hover:border-emerald-500 disabled:opacity-40"
-            >
-              Replay Fair Price Reversion (25/38)
-            </button>
+          {/* STEP 1: PORTFOLIO MODE & 1-CLICK 4-ACCOUNT MATRIX */}
+          <div
+            id="sandbox-portfolio-bar"
+            className="space-y-2.5 rounded-lg border border-slate-800 bg-slate-950/75 p-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono text-[11px] font-semibold uppercase tracking-wide text-slate-300">
+                Step 1 · Account Mode
+              </span>
+              <span className="font-mono text-[11px] text-slate-400">
+                Active:{" "}
+                <strong className={isMultiAccountActive ? "text-emerald-300" : "text-slate-200"}>
+                  {isMultiAccountActive
+                    ? `${enabledAccounts.length} Accounts (Multi-Copy Matrix)`
+                    : "1 Account (JJ Simon 50K Eval)"}
+                </strong>
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {onResetSingleAccount ? (
+                <button
+                  id="btn-sandbox-1acc"
+                  type="button"
+                  onClick={onResetSingleAccount}
+                  className={`rounded-lg border px-3 py-1.5 font-medium ${
+                    !isMultiAccountActive
+                      ? "border-emerald-500 bg-emerald-500/15 text-emerald-200"
+                      : "border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500"
+                  }`}
+                >
+                  1 Account (JJ Simon 50K)
+                </button>
+              ) : null}
+              {onSeedDemoPortfolio ? (
+                <button
+                  id="btn-sandbox-4acc"
+                  type="button"
+                  onClick={onSeedDemoPortfolio}
+                  className={`rounded-lg border px-3 py-1.5 font-medium ${
+                    isMultiAccountActive
+                      ? "border-emerald-500 bg-emerald-500/15 text-emerald-200"
+                      : "border-slate-700 bg-slate-900 text-slate-300 hover:border-emerald-500"
+                  }`}
+                >
+                  4-Account Prop Portfolio
+                </button>
+              ) : null}
+              {onLaunchFourAccountMatrixDemo ? (
+                <button
+                  id="btn-sandbox-run-4acc-demo"
+                  type="button"
+                  disabled={isEvaluating}
+                  onClick={() =>
+                    onLaunchFourAccountMatrixDemo("mnq_5m_opening_drive_high_vol")
+                  }
+                  className="rounded-lg border border-emerald-400 bg-emerald-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-40"
+                >
+                  1-Click: Load 4 Accounts &amp; Run Opening Drive →
+                </button>
+              ) : null}
+            </div>
+
+            {onChangeSimScope ? (
+              <div className="flex flex-wrap items-center gap-2 border-t border-slate-800/80 pt-2">
+                <span className="text-[11px] text-slate-400">Detector scope:</span>
+                <button
+                  id="btn-sim-scope-detector"
+                  type="button"
+                  aria-pressed={simScope === "scenario_detector"}
+                  onClick={() => onChangeSimScope("scenario_detector")}
+                  className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                    simScope === "scenario_detector"
+                      ? "border-sky-500 bg-sky-500/15 text-sky-200"
+                      : "border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  Test Scenario&apos;s Own Detector (Default)
+                </button>
+                <button
+                  id="btn-sim-scope-playbook"
+                  type="button"
+                  aria-pressed={simScope === "armed_playbook"}
+                  onClick={() => onChangeSimScope("armed_playbook")}
+                  className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
+                    simScope === "armed_playbook"
+                      ? "border-amber-500 bg-amber-500/15 text-amber-200"
+                      : "border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  Filter Against Armed Playbook ({armedIds.length})
+                </button>
+              </div>
+            ) : null}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 border-t border-slate-800/80 pt-3">
-            {onSimulateLateStart ? (
+          {/* INLINE FEEDBACK: LAST SIMULATION RESULT BANNER */}
+          {lastSimSummary ? (
+            <div
+              id="sim-result-banner"
+              data-sim-detected={lastSimSummary.detected ? "true" : "false"}
+              className={`rounded-lg border px-3.5 py-2.5 ${
+                lastSimSummary.detected
+                  ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-100"
+                  : "border-amber-500/50 bg-amber-500/10 text-amber-100"
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-mono font-semibold">{lastSimSummary.headline}</span>
+                <span className="font-mono text-[10px] opacity-80">
+                  {lastSimSummary.scenarioLabel}
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-200">
+                {lastSimSummary.detail}
+              </p>
+            </div>
+          ) : null}
+
+          {/* GROUP A: JJ SIMON CORE PLAYBOOK SCENARIOS */}
+          <div className="space-y-2">
+            <div className="font-mono text-[11px] font-semibold uppercase tracking-wide text-emerald-300">
+              Step 2A · JJ Simon Session Scenarios (Recommended)
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <button
-                id="btn-sim-late-start"
+                id="btn-eval-opening-drive"
+                type="button"
+                disabled={isEvaluating}
+                onClick={() => onEvaluateFixture("mnq_5m_opening_drive_high_vol")}
+                className="flex flex-col items-start gap-1 rounded-lg border border-emerald-500/50 bg-emerald-500/10 p-3 text-left hover:bg-emerald-500/20 disabled:opacity-40"
+              >
+                <span className="font-semibold text-emerald-200">
+                  {isEvaluating ? "Evaluating…" : "Replay High-Vol Opening Drive (50/76)"}
+                </span>
+                <span className="font-mono text-[10px] text-slate-300">
+                  09:40 ET · Expect: BUY Verdict · Wide 50/76 bracket
+                </span>
+              </button>
+              <button
+                id="btn-eval-fair-price-rev"
+                type="button"
+                disabled={isEvaluating}
+                onClick={() => onEvaluateFixture("mnq_5m_fair_price_reversion")}
+                className="flex flex-col items-start gap-1 rounded-lg border border-emerald-500/50 bg-emerald-500/10 p-3 text-left hover:bg-emerald-500/20 disabled:opacity-40"
+              >
+                <span className="font-semibold text-emerald-200">
+                  Replay Fair Price Reversion (25/38)
+                </span>
+                <span className="font-mono text-[10px] text-slate-300">
+                  10:05 ET · Expect: SELL Verdict · 25/38 back to Fair Price
+                </span>
+              </button>
+              {onSimulateLateStart ? (
+                <button
+                  id="btn-sim-late-start"
+                  type="button"
+                  disabled={isEvaluating}
+                  onClick={() => {
+                    setDetailsOpen(true);
+                    setAnchorDrawerOpen(true);
+                    onSimulateLateStart();
+                  }}
+                  className="flex flex-col items-start gap-1 rounded-lg border border-amber-500/50 bg-amber-500/10 p-3 text-left hover:bg-amber-500/20 disabled:opacity-40 sm:col-span-2"
+                >
+                  <span className="font-semibold text-amber-200">
+                    Simulate 09:45 ET Late Start
+                  </span>
+                  <span className="font-mono text-[10px] text-slate-300">
+                    09:45 ET · Expect: Safe halt until 09:30 Fair Price &amp; ORB anchors are entered
+                  </span>
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          {/* GROUP B: SAFETY VETO & GUARDRAIL STRESS TESTS */}
+          <div className="space-y-2 border-t border-slate-800/80 pt-3">
+            <div className="font-mono text-[11px] font-semibold uppercase tracking-wide text-amber-300">
+              Step 2B · Guardrail &amp; Veto Stress Tests (When FastPath Stands Aside)
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button
+                id="btn-eval-wick-trap"
                 type="button"
                 disabled={isEvaluating}
                 onClick={() => {
                   setDetailsOpen(true);
-                  setAnchorDrawerOpen(true);
-                  onSimulateLateStart();
+                  onEvaluateFixture("mnq_5m_wick_trap_chop");
                 }}
-                className="rounded-full border border-amber-500/60 bg-amber-500/10 px-3 py-1.5 font-medium text-amber-200 hover:bg-amber-500/20 disabled:opacity-40"
+                className="flex flex-col items-start gap-1 rounded-lg border border-slate-700 bg-slate-900 p-3 text-left hover:border-amber-500 disabled:opacity-40"
               >
-                Simulate 09:45 ET Late Start
+                <span className="font-semibold text-slate-100">Replay Wick Trap</span>
+                <span className="font-mono text-[10px] text-amber-300">
+                  09:50 ET · Expect: Vetoed (0 tokens · no trade card)
+                </span>
               </button>
-            ) : null}
-            {onToggleNewsDrift ? (
               <button
-                id="btn-toggle-news-drift"
+                id="btn-eval-wide-nq"
                 type="button"
-                aria-pressed={newsDriftActive}
-                onClick={onToggleNewsDrift}
-                className={`rounded-full border px-3 py-1.5 font-medium ${
-                  newsDriftActive
-                    ? "border-amber-500 bg-amber-500/15 text-amber-200"
-                    : "border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200"
-                }`}
+                disabled={isEvaluating}
+                onClick={() => onEvaluateFixture("nq_5m_wide_atr_downshift")}
+                className="flex flex-col items-start gap-1 rounded-lg border border-slate-700 bg-slate-900 p-3 text-left hover:border-sky-500 disabled:opacity-40"
               >
-                Simulate Shock News Drift: {newsDriftActive ? "ON" : "OFF"}
+                <span className="font-semibold text-slate-100">Replay Wide NQ (Downshift)</span>
+                <span className="font-mono text-[10px] text-sky-300">
+                  Wide stop · Expect: Auto-downshifts E-mini NQ → Micro MNQ
+                </span>
               </button>
-            ) : null}
+              {onToggleNewsDrift ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/80 px-3 py-2 sm:col-span-2">
+                  <span className="text-[11px] text-slate-300">
+                    Turn ON, then click <strong>Replay Fair Price Reversion</strong> to confirm
+                    Stage 1 blocks fading shock news.
+                  </span>
+                  <button
+                    id="btn-toggle-news-drift"
+                    type="button"
+                    aria-pressed={newsDriftActive}
+                    onClick={onToggleNewsDrift}
+                    className={`shrink-0 rounded-full border px-3 py-1 font-medium ${
+                      newsDriftActive
+                        ? "border-amber-500 bg-amber-500/15 text-amber-200"
+                        : "border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    Simulate Shock News Drift: {newsDriftActive ? "ON" : "OFF"}
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          </div>
+
+          {/* GROUP C: CLASSIC INTRADAY MOMENTUM FIXTURES */}
+          <div className="space-y-2 border-t border-slate-800/80 pt-3">
+            <div className="font-mono text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+              Step 2C · Classic Intraday Momentum Fixtures
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                id="btn-eval-clean-orb"
+                type="button"
+                disabled={isEvaluating}
+                onClick={() => onEvaluateFixture("mnq_5m_orb_clean")}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-medium text-slate-200 hover:border-emerald-500 disabled:opacity-40"
+              >
+                Replay Clean MNQ ORB
+              </button>
+              <button
+                id="btn-eval-vwap-reclaim"
+                type="button"
+                disabled={isEvaluating}
+                onClick={() => onEvaluateFixture("mnq_5m_vwap_reclaim")}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-medium text-slate-200 hover:border-emerald-500 disabled:opacity-40"
+              >
+                Replay VWAP Reclaim
+              </button>
+              <button
+                id="btn-eval-bull-flag"
+                type="button"
+                disabled={isEvaluating}
+                onClick={() => onEvaluateFixture("mnq_5m_bull_flag")}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-medium text-slate-200 hover:border-emerald-500 disabled:opacity-40"
+              >
+                Replay Bull Flag
+              </button>
+            </div>
           </div>
         </section>
       ) : null}

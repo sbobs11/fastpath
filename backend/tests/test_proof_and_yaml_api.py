@@ -37,7 +37,7 @@ def test_watchman_state_loads_four_rule_profiles_and_default_account(tmp_path: P
 
     account = body["active_account"]
     assert account["account_id"] == "acc-v1-primary"
-    assert account["rule_profile_id"] == "prop_topstep_50k"
+    assert account["rule_profile_id"] == "prop_jjsimon_50k_eval"
     assert account["account_stage"] == "EVAL_FRESH"
     assert "mnq_5m_orb_clean" in body["available_fixtures"]
 

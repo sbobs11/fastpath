@@ -232,32 +232,32 @@ const RAW_SEED_ROUTING = [
   {
     task_type: "triage",
     provider: "mock",
-    model_id: "mock-triage-v1",
+    model_id: "mock/rockson-triage-v1",
     temperature: 0.1,
-    max_tokens: 1024,
+    max_tokens: 768,
     timeout_seconds: 12.0,
     api_base: null,
     api_key_env_var: null,
   },
   {
     task_type: "chart_vision",
-    provider: "gemini",
-    model_id: "gemini/gemini-2.5-pro",
+    provider: "mock",
+    model_id: "mock/rockson-vision-v1",
     temperature: 0.1,
-    max_tokens: 2048,
+    max_tokens: 1024,
     timeout_seconds: 20.0,
     api_base: null,
-    api_key_env_var: "GEMINI_API_KEY",
+    api_key_env_var: null,
   },
   {
     task_type: "eod_review",
-    provider: "anthropic",
-    model_id: "anthropic/claude-sonnet-4-20250514",
+    provider: "mock",
+    model_id: "mock/rockson-eod-v1",
     temperature: 0.2,
-    max_tokens: 2048,
+    max_tokens: 1536,
     timeout_seconds: 25.0,
     api_base: null,
-    api_key_env_var: "ANTHROPIC_API_KEY",
+    api_key_env_var: null,
   },
 ] as const;
 
@@ -1391,18 +1391,18 @@ const OFFLINE_RULE_PROFILES: RuleProfile[] = [
 
 const OFFLINE_DEFAULT_ACCOUNT: AccountState = AccountStateSchema.parse({
   account_id: "acc-v1-primary",
-  label: "Topstep 50K Combine",
-  rule_profile_id: "prop_topstep_50k",
+  label: "JJ Simon 50K Eval (1.5R Pass-Speed)",
+  rule_profile_id: "prop_jjsimon_50k_eval",
   account_stage: "EVAL_FRESH",
   enabled_for_scanning: true,
   priority_rank: 1,
-  current_balance_usd: 50400.0,
-  high_water_mark_usd: 50800.0,
-  realized_daily_pnl_usd: -150.0,
+  current_balance_usd: 50000.0,
+  high_water_mark_usd: 50000.0,
+  realized_daily_pnl_usd: 0.0,
   unrealized_open_pnl_usd: 0.0,
-  distance_to_drawdown_floor_usd: 1600.0,
-  remaining_daily_loss_usd: 850.0,
-  remaining_to_target_usd: 2600.0,
+  distance_to_drawdown_floor_usd: 2000.0,
+  remaining_daily_loss_usd: 1000.0,
+  remaining_to_target_usd: 3000.0,
   display_currency: "USD_WITH_CAD",
   fx_usd_to_cad_display: 1.38,
 });
@@ -2010,7 +2010,7 @@ function runOfflineEvaluateClose(req: EvaluateBarCloseRequest): EvaluateCloseRes
       )
     );
     let appliedR =
-      isJjPattern && profile.eval_target_r_multiple === 2.0
+      isJjPattern && profile.eval_target_r_multiple >= 1.5
         ? 1.52
         : profile.eval_target_r_multiple;
     let routingDecision:
@@ -2815,6 +2815,35 @@ export async function seedDemoPortfolio(): Promise<ApiResult<WatchmanStateRespon
         enable_rotation_queue: true,
         prefer_funded_on_a_plus: true,
       });
+      return {
+        rule_profiles: structuredClone(offlineWatchman.ruleProfiles),
+        active_account: structuredClone(offlineWatchman.activeAccount),
+        available_fixtures: Object.keys(FIXTURE_MAP),
+        accounts: structuredClone(offlineWatchman.accounts),
+        routing_policy: structuredClone(offlineWatchman.routingPolicy),
+      };
+    }
+  );
+}
+
+export async function resetSingleDefaultAccount(): Promise<ApiResult<WatchmanStateResponse>> {
+  return fetchJsonOrOffline(
+    "/api/watchman/accounts/reset-single-default",
+    { method: "POST", headers: { Accept: "application/json" } },
+    (payload) => {
+      const parsed = WatchmanStateResponseSchema.parse(payload);
+      offlineWatchman.ruleProfiles = structuredClone(parsed.rule_profiles);
+      offlineWatchman.activeAccount = structuredClone(parsed.active_account);
+      if (parsed.accounts) offlineWatchman.accounts = structuredClone(parsed.accounts);
+      if (parsed.routing_policy) {
+        offlineWatchman.routingPolicy = structuredClone(parsed.routing_policy);
+      }
+      return parsed;
+    },
+    () => {
+      offlineWatchman.accounts = [structuredClone(OFFLINE_DEFAULT_ACCOUNT)];
+      offlineWatchman.activeAccount = structuredClone(OFFLINE_DEFAULT_ACCOUNT);
+      offlineWatchman.routingPolicy = structuredClone(OFFLINE_DEFAULT_POLICY);
       return {
         rule_profiles: structuredClone(offlineWatchman.ruleProfiles),
         active_account: structuredClone(offlineWatchman.activeAccount),

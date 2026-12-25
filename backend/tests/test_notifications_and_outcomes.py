@@ -194,8 +194,8 @@ def test_outcomes_persistence_analytics_brier_csv_and_cli(
     assert len(listed) == 2
     state = client.get("/api/watchman/state").json()
     assert state["active_account"]["trades_taken_today"] == 2
-    # Starting realized_daily_pnl_usd=-150 + 296 - 148 = -2.0
-    assert state["active_account"]["realized_daily_pnl_usd"] == pytest.approx(-2.0, abs=0.01)
+    # Starting realized_daily_pnl_usd=0.0 + 296 - 148 = 148.0
+    assert state["active_account"]["realized_daily_pnl_usd"] == pytest.approx(148.0, abs=0.01)
 
     # 4. Verify analytics summary & Brier score: ((0.8-1)^2 + (0.7-0)^2)/2 = (0.04 + 0.49)/2 = 0.265
     ana = client.get("/api/watchman/analytics").json()

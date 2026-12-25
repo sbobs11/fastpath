@@ -96,8 +96,9 @@ describe("VerdictWatchman App (Slices 1–6)", () => {
       expect(document.getElementById("modal-proof")).not.toBeNull();
       expect(screen.getByText(/Stage 0 Deterministic Evaluation Trace/i)).toBeInTheDocument();
     });
-    expect(screen.getByText(/0 tokens/i)).toBeInTheDocument();
-    expect(screen.getByText(/Audited Closed Bars \(8\)/i)).toBeInTheDocument();
+    const proofModal = document.getElementById("modal-proof") as HTMLElement;
+    expect(within(proofModal).getByText(/0 tokens/i)).toBeInTheDocument();
+    expect(within(proofModal).getByText(/Audited Closed Bars \(8\)/i)).toBeInTheDocument();
     await user.click(document.getElementById("btn-close-proof") as HTMLButtonElement);
     expect(document.getElementById("modal-proof")).toBeNull();
 
@@ -158,7 +159,7 @@ describe("VerdictWatchman App (Slices 1–6)", () => {
     await user.click(document.getElementById("btn-toggle-sandbox") as HTMLButtonElement);
     await user.click(document.getElementById("btn-eval-clean-orb") as HTMLButtonElement);
     await waitFor(() => {
-      expect(document.getElementById("verdict-target-label")).toHaveTextContent("Target (+2.00R)");
+      expect(document.getElementById("verdict-target-label")).toHaveTextContent("Target (+1.50R)");
     });
     const freshRiskText = document.getElementById("verdict-risk")?.textContent ?? "";
 
@@ -470,5 +471,66 @@ describe("VerdictWatchman App (Slices 1–6)", () => {
     });
     expect(document.getElementById("verdict-headline")?.textContent).toMatch(/Sell \d+ MNQ/);
     expect(document.getElementById("verdict-atm-hint")).toHaveTextContent("ATM 25/38");
+  });
+
+  it("defaults to JJ Simon Full Session playbook & 50K Eval, simplifies AI to OpenRouter System 1/2, and runs 1-click 4-account matrix preview", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    // 1. Default JJ Simon playbook & RuleProfile on boot
+    expect(document.getElementById("live-scope-subtitle")?.textContent).toContain(
+      "Playbook: JJ Simon Full Session (2 armed)"
+    );
+    expect(document.getElementById("btn-header-prop-pill")?.textContent).toContain(
+      "JJ Simon 50K Eval"
+    );
+
+    // 2. OpenRouter System 1 & System 2 clarity with direct providers collapsed
+    await user.click(document.getElementById("btn-tab-config") as HTMLButtonElement);
+    await waitFor(() => {
+      expect(document.getElementById("ai-system1-card")).not.toBeNull();
+      expect(document.getElementById("ai-system2-card")).not.toBeNull();
+    });
+    expect(screen.getByTestId("ai-system1-status")).toHaveTextContent("OFF · MATH");
+    expect(screen.getByTestId("ai-system2-status")).toHaveTextContent("OFF · RULES");
+    expect(document.getElementById("ai-advanced-panel")).toBeNull();
+
+    await user.click(document.getElementById("btn-unlock-config") as HTMLButtonElement);
+    await user.selectOptions(
+      document.getElementById("cfg-system1-select") as HTMLSelectElement,
+      "openrouter::google/gemini-2.0-flash-lite-001"
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("ai-system1-status")).toHaveTextContent("ON · LIVE AI");
+    });
+
+    await user.click(document.getElementById("btn-toggle-advanced-ai") as HTMLButtonElement);
+    expect(document.getElementById("ai-advanced-panel")).not.toBeNull();
+
+    // 3. 1-click 4-Account Matrix preview from Configure jumps to Live Watch, shows roster strip & matrix
+    await user.click(document.getElementById("btn-preview-4acc-matrix") as HTMLButtonElement);
+    await waitFor(() => {
+      expect(document.getElementById("live-portfolio-strip")).not.toBeNull();
+      expect(document.getElementById("multi-account-matrix")).not.toBeNull();
+      expect(document.getElementById("sim-result-banner")).not.toBeNull();
+    });
+    expect(document.getElementById("sim-result-banner")?.textContent).toContain(
+      "4-Account Fan-Out Complete"
+    );
+    expect(document.getElementById("live-portfolio-strip")?.textContent).toContain(
+      "Multi-Account Fan-Out Armed (4 Accounts)"
+    );
+
+    // 4. Wick trap stress test explains veto inside #sim-result-banner
+    await user.click(document.getElementById("btn-eval-wick-trap") as HTMLButtonElement);
+    await waitFor(() => {
+      expect(document.getElementById("sim-result-banner")).toHaveAttribute(
+        "data-sim-detected",
+        "false"
+      );
+    });
+    expect(document.getElementById("sim-result-banner")?.textContent).toContain(
+      "Guardrail / Veto Confirmed"
+    );
   });
 });

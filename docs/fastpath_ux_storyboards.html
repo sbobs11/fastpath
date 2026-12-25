@@ -257,23 +257,24 @@
             </div>
             <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 space-y-2.5">
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="font-bold text-[var(--foreground)]">AI Providers &amp; Connection Health</div>
-                <span class="px-2.5 py-1 rounded-lg badge-accent font-semibold">Test All Providers</span>
+                <div class="font-bold text-[var(--foreground)]">AI Pipeline: System 1 &amp; System 2 (via OpenRouter)</div>
+                <span class="px-2.5 py-1 rounded-lg badge-accent font-semibold">Test OpenRouter Connection</span>
               </div>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono">
                 <div class="p-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--content)] flex items-center justify-between gap-2">
-                  <span>OpenRouter</span><span class="px-2 py-0.5 rounded-full badge-success">Verified · 118ms</span>
+                  <span>OpenRouter Gateway</span><span class="px-2 py-0.5 rounded-full badge-success">Verified · 118ms</span>
                 </div>
                 <div class="p-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--content)] flex items-center justify-between gap-2">
-                  <span>Gemini</span><span class="px-2 py-0.5 rounded-full badge-muted">Env Var Not Set</span>
+                  <span>Built-In Math Fallback</span><span class="px-2 py-0.5 rounded-full badge-accent">0 Tokens Ready</span>
                 </div>
                 <div class="p-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--content)] flex items-center justify-between gap-2">
-                  <span>Ollama (Local)</span><span class="px-2 py-0.5 rounded-full badge-warning">Untested</span>
+                  <span>System 1 · Fast Triage</span><span class="px-2 py-0.5 rounded-full badge-success">ON · LIVE AI</span>
                 </div>
                 <div class="p-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--content)] flex items-center justify-between gap-2">
-                  <span>Deterministic Engine</span><span class="px-2 py-0.5 rounded-full badge-accent">Offline Ready</span>
+                  <span>System 2 · Bear Critique</span><span class="px-2 py-0.5 rounded-full badge-success">ON · LIVE AI</span>
                 </div>
               </div>
+              <div class="text-[11px] text-[var(--muted-foreground)] underline">Advanced: Direct non-OpenRouter providers (collapsed by default)</div>
             </div>
           </div>`
       },
@@ -476,6 +477,57 @@
               <span class="px-2.5 py-0.5 rounded-full badge-error font-semibold">Protective Lockout State</span>
               <div class="font-bold text-[var(--foreground)]">Daily loss guardrail reached</div>
               <div class="text-[var(--muted-foreground)]">Live scanning and alerts pause automatically to preserve your drawdown floor until the next session.</div>
+            </div>
+          </div>`
+      },
+      {
+        id: "guided-sim-lab-4acc",
+        tab: "6. Sim Lab & 4-Acc Matrix",
+        title: "Scene 6 — Guided Simulation Lab & 1-Click 4-Account Multi-Copy Matrix",
+        goal: "Make testing unmistakable: choose 1-Account or 4-Account mode, click any timestamped scenario with an explicit expected outcome badge, see an inline Result Banner on every trigger or veto, and inspect all 4 account states side by side with Copy Bracket buttons.",
+        wireTitle: "Live Watch · Portfolio Strip + Guided Simulation Lab",
+        wireBadge: "4 Accounts Armed",
+        wireBadgeCls: "badge-success",
+        safety: "Simulator replays run deterministically against historical fixtures with zero live order transmission. Detector scope defaults to each scenario's own detector so replays never silently fail against a mismatched armed playbook.",
+        steps: [
+          "Click 'Load & Test 4-Account Matrix ->' in Configure (or '1-Click: Load 4 Accounts & Run Opening Drive ->' in the Simulation Lab).",
+          "PortfolioRoster strip (#live-portfolio-strip) stays visible on Live Watch showing all 4 accounts and their stages (EVAL_FRESH, EVAL_NEAR_TARGET, FUNDED_NEAR_FLOOR, FUNDED_PAYOUT_READY).",
+          "Every simulation click renders #sim-result-banner explaining whether a Verdict Card / 4-Account Matrix fired or a Safety Veto stood aside with 0 contracts.",
+          "Routing policy persists across backend restarts in DB; click 'Reset to Single JJ Simon 50K' anytime to return to single-account mode."
+        ],
+        contracts: [
+          "#live-portfolio-strip | #sandbox-portfolio-bar | #sim-result-banner",
+          "#btn-preview-4acc-matrix | #btn-sandbox-run-4acc-demo | #btn-reset-single-account",
+          "#btn-sim-scope-detector | #btn-sim-scope-playbook",
+          "POST /api/watchman/accounts/seed-demo-portfolio & reset-single-default",
+          "CustomStrategyRow(kind='routing_policy') restart persistence"
+        ],
+        wireframeHtml: `
+          <div class="space-y-2.5">
+            <div class="rounded-xl p-3 space-y-1.5 badge-success">
+              <div class="font-mono font-bold">Multi-Account Fan-Out Armed (4 Accounts) · Max 2 correlated · Cap $350</div>
+              <div class="flex flex-wrap gap-1.5 font-mono text-[10px]">
+                <span class="px-2 py-0.5 rounded-full bg-[var(--card)] border border-[var(--border)]">Fresh EVAL_FRESH</span>
+                <span class="px-2 py-0.5 rounded-full bg-[var(--card)] border border-[var(--border)]">Near Target EVAL_NEAR_TARGET</span>
+                <span class="px-2 py-0.5 rounded-full bg-[var(--card)] border border-[var(--border)]">Bulenox FUNDED_NEAR_FLOOR</span>
+                <span class="px-2 py-0.5 rounded-full bg-[var(--card)] border border-[var(--border)]">MFFU FUNDED_PAYOUT_READY</span>
+              </div>
+            </div>
+            <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 space-y-2">
+              <div class="font-mono font-bold text-[var(--foreground)]">Guided Simulation Lab · Step 2A JJ Simon Scenarios</div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono">
+                <div class="p-2.5 rounded-lg border border-[var(--success)] bg-[var(--content)]">
+                  <div class="font-bold">09:40 ET Opening Drive (50/76)</div>
+                  <div class="text-[10px] text-[var(--muted-foreground)]">Expect: BUY Verdict · Wide bracket</div>
+                </div>
+                <div class="p-2.5 rounded-lg border border-[var(--warning)] bg-[var(--content)]">
+                  <div class="font-bold">09:50 ET Rejection Wick Trap</div>
+                  <div class="text-[10px] text-[var(--muted-foreground)]">Expect: Vetoed (0 tokens · banner explains why)</div>
+                </div>
+              </div>
+              <div class="p-2 rounded-lg badge-accent font-mono text-[10px]">
+                <strong>#sim-result-banner:</strong> 4-Account Fan-Out Complete — 2 actionable, 1 queued, 1 payout-shielded.
+              </div>
             </div>
           </div>`
       }

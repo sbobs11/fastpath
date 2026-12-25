@@ -225,7 +225,7 @@ def test_fastapi_ibkr_routes_poll_topstep_and_stage_untransmitted(tmp_path: Path
     poll_body = poll_resp.json()
     assert poll_body["detected"] is True
     plan = poll_body["envelope"]["account_plans"][0]
-    assert plan["account_label"] == "Topstep 50K Combine"
+    assert plan["account_label"] == "JJ Simon 50K Eval (1.5R Pass-Speed)"
     assert plan["recommended_contracts"] >= 1
 
     stage_resp = client.post(
