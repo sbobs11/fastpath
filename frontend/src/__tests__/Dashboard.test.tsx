@@ -142,8 +142,10 @@ describe("FastPath Intraday Workstation", () => {
 
     const headings = screen.getAllByRole("heading", { level: 1 });
     expect(headings).toHaveLength(1);
-    expect(within(headings[0]).getByText("FastPath")).toBeInTheDocument();
-    expect(within(headings[0]).getByText("Trading")).toBeInTheDocument();
+    expect(within(headings[0]).getByAltText("FastPath Trading")).toHaveAttribute(
+      "src",
+      "/branding/fastpath-trading-logo-w-name-landscape-transparent.png"
+    );
     expect(screen.getByAltText("Rockson Probabilities")).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/by Rockson Probabilities/i);
     expect(document.body.textContent).not.toMatch(/FastAPI Live/i);

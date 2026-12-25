@@ -7,7 +7,13 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 
 from backend.api.routes import AppContainer, get_container
-from backend.core.schemas import CapabilitiesManifest, LLMRouteConfig
+from backend.core.schemas import (
+    AIProviderStatusItem,
+    AIProviderTestRequest,
+    AIProviderTestResponse,
+    CapabilitiesManifest,
+    LLMRouteConfig,
+)
 from backend.db.models import LLMRouteRow
 
 router = APIRouter(prefix="/api", tags=["providers"])
@@ -26,6 +32,23 @@ def get_provider_capabilities(
     ]
     manifests.extend(container.mcp_manager.discover_capabilities())
     return manifests
+
+
+@router.get("/providers/ai-status", response_model=list[AIProviderStatusItem])
+def get_ai_provider_statuses(
+    container: ContainerDep,
+) -> list[AIProviderStatusItem]:
+    """Return env-var readiness and cached probe results across supported AI providers."""
+    return container.gateway.list_provider_statuses()
+
+
+@router.post("/providers/ai-test", response_model=AIProviderTestResponse)
+async def test_ai_provider_connection(
+    request: AIProviderTestRequest,
+    container: ContainerDep,
+) -> AIProviderTestResponse:
+    """Run a lightweight live or local connectivity probe without exposing secret values."""
+    return await container.gateway.probe_provider(request)
 
 
 @router.get("/routing", response_model=list[LLMRouteConfig])

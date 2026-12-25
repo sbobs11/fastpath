@@ -375,43 +375,21 @@ export function LegacyWorkstation() {
     <div className="min-h-screen bg-[#06090f] text-slate-100">
       <header className="border-b border-slate-800 bg-[#06090f]">
         <div className="mx-auto flex w-full max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-3">
-            <svg
-              width="28"
-              height="28"
-              viewBox="0 0 28 28"
-              fill="none"
-              aria-hidden="true"
-              className="shrink-0"
-            >
-              <rect
-                x="1"
-                y="1"
-                width="26"
-                height="26"
-                rx="4"
-                stroke="#1e293b"
-                strokeWidth="1.5"
-                fill="#0b111d"
-              />
-              <path
-                d="M7 18.5V13.5M12 18.5V9.5M17 18.5V12M22 18.5V7.5"
-                stroke="#10b981"
-                strokeWidth="2"
-                strokeLinecap="round"
-              />
-            </svg>
-            <div className="flex flex-wrap items-center gap-3">
-              <h1 className="flex items-baseline gap-1.5 text-lg tracking-tight">
-                <span className="font-semibold text-slate-50">FastPath</span>
-                <span className="text-sm font-normal text-slate-400">Trading</span>
-              </h1>
+          <div className="flex flex-wrap items-center gap-3.5">
+            <h1 className="flex items-center">
               <img
-                src="/branding/rock-prob-logo-w-name-landscape-transparent.png"
-                alt="Rockson Probabilities"
-                className="h-5 w-auto select-none opacity-75"
+                id="brand-fastpath-logo"
+                src="/branding/fastpath-trading-logo-w-name-landscape-transparent.png"
+                alt="FastPath Trading"
+                className="h-9 w-auto select-none"
               />
-            </div>
+              <span className="sr-only">FastPath Trading</span>
+            </h1>
+            <img
+              src="/branding/rock-prob-logo-w-name-landscape-transparent.png"
+              alt="Rockson Probabilities"
+              className="h-5 w-auto select-none opacity-65"
+            />
           </div>
 
           <div className="flex flex-wrap items-center gap-2">

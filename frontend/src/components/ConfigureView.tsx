@@ -1,16 +1,20 @@
 import { useEffect, useState } from "react";
 import { IBKRStatusResponse } from "../lib/apiClient";
 import {
+  AIProviderStatusItem,
   AccountStage,
   AccountState,
   ClassicPatternId,
   ConflictResolutionPolicy,
   FuturesRootSymbol,
+  LLMProviderName,
+  LLMRouteConfig,
   PortfolioRoutingPolicy,
   RuleProfile,
   SessionPlaybookPreset,
   SetupGrade,
   SetupTimeframe,
+  TaskType,
 } from "../types/contracts";
 
 interface ConfigureViewProps {
@@ -32,6 +36,9 @@ interface ConfigureViewProps {
   ibkrStatus?: IBKRStatusResponse | null;
   accounts?: AccountState[];
   routingPolicy?: PortfolioRoutingPolicy;
+  aiStatuses?: AIProviderStatusItem[];
+  llmRoutes?: LLMRouteConfig[];
+  testingProviderId?: LLMProviderName | "all" | null;
   onChangeSymbol: (symbol: FuturesRootSymbol) => void;
   onChangeTimeframe: (timeframe: SetupTimeframe) => void;
   onChangePattern: (patternId: ClassicPatternId) => void;
@@ -52,6 +59,9 @@ interface ConfigureViewProps {
   onDeleteAccount?: (accountId: string) => Promise<void>;
   onSeedDemoPortfolio?: () => Promise<void>;
   onUpdateRoutingPolicy?: (policy: PortfolioRoutingPolicy) => Promise<void>;
+  onTestAiProvider?: (providerId: LLMProviderName) => Promise<void>;
+  onTestAllAiProviders?: () => Promise<void>;
+  onUpdateLlmRoute?: (taskType: TaskType, provider: LLMProviderName) => Promise<void>;
 }
 
 const PATTERN_OPTIONS: ReadonlyArray<{ id: ClassicPatternId; label: string; hint: string }> = [
@@ -106,6 +116,9 @@ export function ConfigureView({
   ibkrStatus,
   accounts = [],
   routingPolicy,
+  aiStatuses = [],
+  llmRoutes = [],
+  testingProviderId = null,
   onChangeSymbol,
   onChangeTimeframe,
   onChangePattern,
@@ -126,14 +139,15 @@ export function ConfigureView({
   onDeleteAccount,
   onSeedDemoPortfolio,
   onUpdateRoutingPolicy,
+  onTestAiProvider,
+  onTestAllAiProviders,
+  onUpdateLlmRoute,
 }: ConfigureViewProps) {
   const armedIds = activePatternIds && activePatternIds.length > 0 ? activePatternIds : [patternId];
+  const [configUnlocked, setConfigUnlocked] = useState(false);
   const [yamlOpen, setYamlOpen] = useState(false);
   const [yamlText, setYamlText] = useState(() => serializeRuleProfileYaml(activeProfile));
   const [isApplying, setIsApplying] = useState(false);
-  const [apiEnvVar, setApiEnvVar] = useState("OPENROUTER_API_KEY");
-  const [stage1Driver, setStage1Driver] = useState("jev_openrouter");
-  const [stage2Driver, setStage2Driver] = useState("claude_sonnet");
   const [newAccLabel, setNewAccLabel] = useState("");
   const [newAccProfile, setNewAccProfile] = useState(activeProfile.profile_id);
   const [newAccStage, setNewAccStage] = useState<AccountStage>("EVAL_FRESH");
@@ -155,6 +169,55 @@ export function ConfigureView({
 
   return (
     <div id="view-config" className="space-y-5">
+      {/* CONFIGURATION EDIT GUARD BANNER */}
+      <div
+        id="cfg-edit-guard-banner"
+        data-config-locked={configUnlocked ? "false" : "true"}
+        className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs sm:px-5 ${
+          configUnlocked
+            ? "border-emerald-500/55 bg-emerald-500/10 text-emerald-100"
+            : "border-amber-500/45 bg-amber-500/10 text-amber-100"
+        }`}
+      >
+        <div className="space-y-0.5">
+          <div className="font-mono font-semibold uppercase tracking-wide">
+            {configUnlocked ? "Editing Unlocked" : "Configuration Locked"}
+          </div>
+          <p className="text-slate-300">
+            {configUnlocked
+              ? "Changes apply immediately to your active session. Lock when finished to prevent accidental clicks."
+              : "Prevents accidental strategy, alert, or risk-mode toggles during a live session. Connection tests remain available below."}
+          </p>
+        </div>
+        {configUnlocked ? (
+          <button
+            id="btn-lock-config"
+            type="button"
+            onClick={() => setConfigUnlocked(false)}
+            className="shrink-0 rounded-lg border border-slate-600 bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-100 hover:border-amber-400 hover:text-amber-200"
+          >
+            Lock Settings
+          </button>
+        ) : (
+          <button
+            id="btn-unlock-config"
+            type="button"
+            onClick={() => setConfigUnlocked(true)}
+            className="shrink-0 rounded-lg border border-emerald-400 bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
+          >
+            Unlock to Change Settings
+          </button>
+        )}
+      </div>
+
+      {/* SECTION 1–2B: LOCKED UNTIL UNLOCK BUTTON IS CLICKED */}
+      <fieldset
+        disabled={!configUnlocked}
+        className={`m-0 space-y-5 border-0 p-0 transition-opacity ${
+          configUnlocked ? "opacity-100" : "opacity-65"
+        }`}
+      >
+        <legend className="sr-only">Editable trading and account configuration</legend>
       {/* SECTION 1: MARKET SCOPE, GRANULARITY & ALERTS */}
       <section className="space-y-5 rounded-xl border border-slate-800 bg-[#0c121e] p-6">
         <div>
@@ -841,79 +904,251 @@ export function ConfigureView({
           </div>
         ) : null}
       </section>
+      </fieldset>
 
-      {/* SECTION 3: AI PROVIDERS & PLATFORM ROUTING */}
-      <section className="space-y-5 rounded-xl border border-slate-800 bg-[#0c121e] p-6">
-        <div>
-          <h2 className="text-sm font-semibold text-slate-50">
-            AI Providers &amp; Platform Routing
-          </h2>
-          <p className="mt-0.5 text-xs text-slate-400">
-            References environment variable names only — raw API keys are never persisted.
-          </p>
+      {/* SECTION 3: AI PROVIDERS & CONNECTION HEALTH */}
+      <section
+        id="section-ai-providers"
+        aria-label="AI providers and connection health"
+        className="space-y-5 rounded-xl border border-slate-800 bg-[#0c121e] p-6"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-50">
+              AI Providers &amp; Connection Health
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-400">
+              Verify live provider connectivity without ever exposing secret values. Raw API keys
+              are never persisted — only uppercase env var names are checked on the server.
+            </p>
+          </div>
+          {onTestAllAiProviders ? (
+            <button
+              id="btn-test-all-ai"
+              type="button"
+              disabled={testingProviderId !== null}
+              onClick={() => void onTestAllAiProviders()}
+              className="shrink-0 rounded-lg border border-sky-500/70 bg-sky-500/15 px-3.5 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/25 disabled:opacity-40"
+            >
+              {testingProviderId === "all" ? "Testing All…" : "Test All Providers"}
+            </button>
+          ) : null}
         </div>
 
-        <div className="grid grid-cols-1 gap-4 text-xs sm:grid-cols-2">
-          <div>
-            <label htmlFor="cfg-stage1-model" className="mb-1 block font-medium text-slate-400">
-              Stage 1 Decision Model
-            </label>
-            <select
-              id="cfg-stage1-model"
-              value={stage1Driver}
-              onChange={(ev) => setStage1Driver(ev.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-            >
-              <option value="jev_openrouter">TypeSafe Jev 1.14 (OpenRouter)</option>
-              <option value="neohorse_local">Local NeoHorse-Jev-4B (localhost)</option>
-              <option value="flash_fallback">Gemini Flash-Lite Fallback</option>
-            </select>
-          </div>
-
-          <div>
-            <label htmlFor="cfg-stage2-model" className="mb-1 block font-medium text-slate-400">
-              Stage 2 Bear Critique LLM
-            </label>
-            <select
-              id="cfg-stage2-model"
-              value={stage2Driver}
-              onChange={(ev) => setStage2Driver(ev.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-            >
-              <option value="claude_sonnet">Claude Sonnet (OpenRouter)</option>
-              <option value="gemini_pro">Gemini Pro</option>
-              <option value="local_ollama">Local Ollama</option>
-            </select>
-          </div>
-
-          <div className="sm:col-span-2">
-            <label htmlFor="cfg-api-env" className="mb-1 block font-medium text-slate-400">
-              API Key Env Var Name
-            </label>
-            <input
-              id="cfg-api-env"
-              type="text"
-              value={apiEnvVar}
-              onChange={(ev) => setApiEnvVar(ev.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
-            />
-          </div>
-
-          <div
-            id="cfg-ibkr-status"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950 px-3.5 py-2.5 sm:col-span-2"
-          >
-            <span className="font-medium text-slate-300">IBKR Paper Bridge</span>
-            <span
-              className={`font-mono text-xs ${
-                ibkrStatus?.connected ? "text-emerald-300" : "text-slate-400"
+        {(() => {
+          const verifiedCount = aiStatuses.filter((s) => s.status === "verified").length;
+          const activeLiveRoutes = llmRoutes.filter((r) => r.provider !== "mock");
+          const hasAnyVerifiedActive = activeLiveRoutes.some((r) =>
+            aiStatuses.some((s) => s.provider_id === r.provider && s.status === "verified")
+          );
+          const allMock = activeLiveRoutes.length === 0;
+          return (
+            <div
+              id="ai-pipeline-health-banner"
+              className={`rounded-lg border px-3.5 py-2.5 text-xs ${
+                hasAnyVerifiedActive
+                  ? "border-emerald-500/45 bg-emerald-500/10 text-emerald-100"
+                  : allMock
+                    ? "border-sky-500/40 bg-sky-500/10 text-sky-100"
+                    : "border-amber-500/45 bg-amber-500/10 text-amber-100"
               }`}
             >
-              {ibkrStatus?.connected
-                ? `Connected (${ibkrStatus.account_id_masked} · transmit=False)`
-                : `Disconnected (local TWS port ${ibkrStatus?.port ?? 7497})`}
-            </span>
+              <strong className="font-mono">
+                {hasAnyVerifiedActive
+                  ? `Live AI Verified (${verifiedCount} provider${verifiedCount === 1 ? "" : "s"} active)`
+                  : allMock
+                    ? "Built-In Deterministic Engine Active (0 API Cost)"
+                    : "Live Route Selected — Connection Not Yet Verified"}
+              </strong>
+              <span className="ml-2 text-slate-300">
+                {allMock
+                  ? "All task routes run offline locally. Add a server API key env var and test below to switch to live LLM triage or chart vision."
+                  : "Click Test Connection on any provider below to confirm credentials and latency."}
+              </span>
+            </div>
+          );
+        })()}
+
+        {aiStatuses.length > 0 ? (
+          <div
+            id="ai-provider-status-grid"
+            className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2"
+          >
+            {aiStatuses.map((item) => {
+              const isTesting =
+                testingProviderId === "all" || testingProviderId === item.provider_id;
+              const badgeMeta: { label: string; cls: string } =
+                item.status === "verified"
+                  ? {
+                      label:
+                        item.latency_ms != null
+                          ? `Verified · ${Math.round(item.latency_ms)}ms`
+                          : "Verified",
+                      cls: "border-emerald-500/50 bg-emerald-500/15 text-emerald-200",
+                    }
+                  : item.status === "configured_untested"
+                    ? {
+                        label: "Key Present · Untested",
+                        cls: "border-amber-500/50 bg-amber-500/15 text-amber-200",
+                      }
+                    : item.status === "offline_mock"
+                      ? {
+                          label: "Built-In Offline Ready",
+                          cls: "border-sky-500/50 bg-sky-500/15 text-sky-200",
+                        }
+                      : item.status === "unreachable"
+                        ? {
+                            label: "Unreachable",
+                            cls: "border-rose-500/50 bg-rose-500/15 text-rose-200",
+                          }
+                        : {
+                            label: "Env Var Not Set",
+                            cls: "border-slate-700 bg-slate-900 text-slate-400",
+                          };
+
+              return (
+                <div
+                  key={item.provider_id}
+                  id={`ai-card-${item.provider_id}`}
+                  className="flex flex-col justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/75 p-3.5"
+                >
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-slate-100">{item.display_name}</div>
+                        <div className="font-mono text-[11px] text-slate-500">
+                          {item.endpoint_hint}
+                        </div>
+                      </div>
+                      <span
+                        data-testid={`ai-status-${item.provider_id}`}
+                        className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold ${badgeMeta.cls}`}
+                      >
+                        {badgeMeta.label}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+                      {item.api_key_env_var ? (
+                        <span
+                          className={`rounded border px-1.5 py-0.5 ${
+                            item.env_var_present
+                              ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                              : "border-slate-700 bg-slate-900 text-slate-400"
+                          }`}
+                        >
+                          {item.api_key_env_var}: {item.env_var_present ? "SET" : "NOT SET"}
+                        </span>
+                      ) : (
+                        <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-slate-300">
+                          No key required
+                        </span>
+                      )}
+                      {item.active_for_tasks.map((t) => (
+                        <span
+                          key={t}
+                          className="rounded border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 text-sky-200"
+                        >
+                          {t}
+                        </span>
+                      ))}
+                    </div>
+
+                    <p className="text-[11px] leading-relaxed text-slate-400">
+                      {item.status_detail}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2.5">
+                    <span className="font-mono text-[10px] text-slate-500">
+                      {item.last_tested_at_utc
+                        ? `Tested ${new Date(item.last_tested_at_utc).toLocaleTimeString([], {
+                            hour: "2-digit",
+                            minute: "2-digit",
+                            second: "2-digit",
+                          })}`
+                        : "Not tested yet"}
+                    </span>
+                    {onTestAiProvider ? (
+                      <button
+                        id={`btn-test-ai-${item.provider_id}`}
+                        type="button"
+                        disabled={testingProviderId !== null}
+                        onClick={() => void onTestAiProvider(item.provider_id)}
+                        className="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-100 hover:border-emerald-500 disabled:opacity-40"
+                      >
+                        {isTesting ? "Testing…" : "Test Connection"}
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })}
           </div>
+        ) : null}
+
+        {/* Task-scoped routing dropdowns (gated by Unlock button) */}
+        <fieldset
+          disabled={!configUnlocked}
+          className={`m-0 space-y-3 border-t border-slate-800 pt-4 text-xs ${
+            configUnlocked ? "opacity-100" : "opacity-65"
+          }`}
+        >
+          <legend className="mb-1 text-xs font-medium text-slate-300">
+            Active Task Routing {configUnlocked ? "" : "(Unlock settings above to edit)"}
+          </legend>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {(["triage", "chart_vision", "eod_review"] as const).map((task) => {
+              const current = llmRoutes.find((r) => r.task_type === task)?.provider ?? "mock";
+              const label =
+                task === "triage"
+                  ? "Stage 1 Triage"
+                  : task === "chart_vision"
+                    ? "Stage 2 Chart Vision"
+                    : "EOD Review";
+              return (
+                <div key={task}>
+                  <label
+                    htmlFor={`cfg-route-${task}`}
+                    className="mb-1 block font-medium text-slate-400"
+                  >
+                    {label}
+                  </label>
+                  <select
+                    id={`cfg-route-${task}`}
+                    value={current}
+                    onChange={(ev) =>
+                      void onUpdateLlmRoute?.(task, ev.target.value as LLMProviderName)
+                    }
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100"
+                  >
+                    <option value="mock">mock (Built-In Offline)</option>
+                    <option value="openrouter">openrouter</option>
+                    <option value="gemini">gemini</option>
+                    <option value="anthropic">anthropic</option>
+                    <option value="openai">openai</option>
+                    <option value="ollama">ollama (Local)</option>
+                  </select>
+                </div>
+              );
+            })}
+          </div>
+        </fieldset>
+
+        <div
+          id="cfg-ibkr-status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950 px-3.5 py-2.5 text-xs"
+        >
+          <span className="font-medium text-slate-300">IBKR Paper Bridge</span>
+          <span
+            className={`font-mono text-xs ${
+              ibkrStatus?.connected ? "text-emerald-300" : "text-slate-400"
+            }`}
+          >
+            {ibkrStatus?.connected
+              ? `Connected (${ibkrStatus.account_id_masked} · transmit=False)`
+              : `Disconnected (local TWS port ${ibkrStatus?.port ?? 7497})`}
+          </span>
         </div>
       </section>
     </div>

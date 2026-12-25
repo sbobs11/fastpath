@@ -219,120 +219,127 @@
     const SCENES = [
       {
         id: "configure-playbook",
-        tab: "1. Configure Playbook",
-        title: "Scene 1 — Configure & Arm Multi-Strategy Playbook",
-        goal: "Replace manual single-pattern dropdown switching with Session Playbooks so traders arm all pieces of their methodology (e.g. JJ Simon's Opening Drive + Fair Price Reversion) once before the bell.",
-        wireTitle: "Configure · Session Playbook Panel",
-        wireBadge: "0 Extra AI Tokens",
-        wireBadgeCls: "badge-accent",
-        safety: "At least one detector always remains armed. Selecting 'Stand aside on conflicting signals' ensures opposing long/short triggers never create whipsaw alerts or burn Stage 1/2 LLM tokens.",
+        tab: "1. Configure & AI Health",
+        title: "Scene 1 — Locked Configure, Playbooks & AI Connection Health",
+        goal: "Prevent accidental strategy or risk-mode toggles during a session via an explicit Unlock gate, while keeping AI provider readiness & live connection probes one click away.",
+        wireTitle: "Configure · Edit Guard + Playbook + AI Health",
+        wireBadge: "Locked by Default",
+        wireBadgeCls: "badge-warning",
+        safety: "Sections 1–2B and active task route selectors are disabled until the user clicks 'Unlock to Change Settings'. Read-only AI connection probes remain available anytime and scrub all secrets.",
         steps: [
-          "Choose root symbol (MNQ / NQ / MES / ES) and bar-close granularity (1m / 5m / 15m).",
-          "Click a 1-click preset such as 'JJ Simon Full Session (2)' (arms opening_drive_bos + fair_price_reversion) or toggle individual checkboxes.",
-          "Pick Opposing Signal Policy ('Stand aside' safest default vs. 'Priority order').",
-          "Toggle 'Strict 09:30 ET Session Anchor Guard' ON if you never want cold late-session bars guessing the open.",
-          "Confirm prop-firm RuleProfile YAML (Topstep, MFFU, Bulenox, JJ Simon 50K, or IBKR Paper) and switch to Live Watch."
+          "Inspect the Configuration Locked banner and click 'Unlock to Change Settings' before changing modes or playbooks.",
+          "Arm a 1-click preset ('JJ Simon Full Session (2)') or individual detector checkboxes, and pick Opposing Signal Policy.",
+          "Check AI Providers & Connection Health — click 'Test All Providers' or per-provider 'Test Connection' to verify live credentials and latency.",
+          "Click 'Lock Settings' when ready, then return to Live Watch."
         ],
         contracts: [
-          "#btn-preset-jjsimon | #btn-preset-momentum | #btn-preset-all",
-          "#chk-pattern-{orb_15m,vwap_reclaim,bull_flag,opening_drive_bos,fair_price_reversion}",
-          "#cfg-conflict-policy (stand_aside | priority_order)",
-          "#chk-require-session-anchor (require_session_anchor: boolean)",
-          "POST /api/evaluate-close -> pattern_ids: ClassicPatternId[]"
+          "#cfg-edit-guard-banner | #btn-unlock-config | #btn-lock-config",
+          "#btn-preset-jjsimon | #cfg-conflict-policy | #chk-require-session-anchor",
+          "#section-ai-providers | #btn-test-all-ai | #btn-test-ai-{provider_id}",
+          "GET /api/providers/ai-status | POST /api/providers/ai-test",
+          "GET /api/routing | PUT /api/routing"
         ],
         wireframeHtml: `
-          <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 space-y-3">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <div class="font-bold text-[var(--foreground)]">Session Playbook (Multi-Detector Tracking)</div>
-              <span class="px-2 py-0.5 rounded-full badge-muted font-mono">2 armed · jjsimon_full_session</span>
+          <div class="space-y-2.5">
+            <div class="rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 badge-warning">
+              <div><strong>Configuration Locked</strong> — prevents accidental toggles mid-session.</div>
+              <span class="px-2.5 py-1 rounded-lg badge-success font-semibold">Unlock to Change Settings</span>
             </div>
-            <div class="flex flex-wrap gap-2">
-              <span class="px-2.5 py-1 rounded-lg badge-success font-semibold">JJ Simon Full Session (2)</span>
-              <span class="px-2.5 py-1 rounded-lg badge-muted">Classic Momentum (3)</span>
-              <span class="px-2.5 py-1 rounded-lg badge-muted">All 5 Detectors</span>
+            <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 space-y-2.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="font-bold text-[var(--foreground)]">Session Playbook (Disabled while locked)</div>
+                <span class="px-2 py-0.5 rounded-full badge-muted font-mono">2 armed · jjsimon_full_session</span>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div class="p-2 rounded-lg badge-success font-semibold">&#9745; Opening Drive BOS (First 15m)</div>
+                <div class="p-2 rounded-lg badge-success font-semibold">&#9745; Fair Price Reversion (Session Anchor)</div>
+              </div>
             </div>
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <div class="p-2 rounded-lg border border-[var(--card-border)] bg-[var(--content)] text-[var(--muted-foreground)]">&#9744; 15m ORB Breakout (RVOL &ge; 1.3x)</div>
-              <div class="p-2 rounded-lg border border-[var(--card-border)] bg-[var(--content)] text-[var(--muted-foreground)]">&#9744; VWAP Reclaim (Pullback cross)</div>
-              <div class="p-2 rounded-lg border border-[var(--card-border)] bg-[var(--content)] text-[var(--muted-foreground)]">&#9744; Bull Flag Continuation (&gt; VWAP)</div>
-              <div class="p-2 rounded-lg badge-success font-semibold">&#9745; Opening Drive BOS (First 15m · 25/38 or 50/76)</div>
-              <div class="p-2 rounded-lg badge-success font-semibold sm:col-span-2">&#9745; Fair Price Reversion (Session Anchor · 2&times;BOS &gt; 11:00 ET)</div>
-            </div>
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-[var(--card-border)]">
-              <div class="p-2 rounded-lg badge-muted">Conflict Policy: <strong>Stand aside (Safest)</strong></div>
-              <div class="p-2 rounded-lg badge-warning">Strict 09:30 ET Anchor Guard: <strong>ON</strong></div>
+            <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 space-y-2.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="font-bold text-[var(--foreground)]">AI Providers &amp; Connection Health</div>
+                <span class="px-2.5 py-1 rounded-lg badge-accent font-semibold">Test All Providers</span>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono">
+                <div class="p-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--content)] flex items-center justify-between gap-2">
+                  <span>OpenRouter</span><span class="px-2 py-0.5 rounded-full badge-success">Verified · 118ms</span>
+                </div>
+                <div class="p-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--content)] flex items-center justify-between gap-2">
+                  <span>Gemini</span><span class="px-2 py-0.5 rounded-full badge-muted">Env Var Not Set</span>
+                </div>
+                <div class="p-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--content)] flex items-center justify-between gap-2">
+                  <span>Ollama (Local)</span><span class="px-2 py-0.5 rounded-full badge-warning">Untested</span>
+                </div>
+                <div class="p-2.5 rounded-lg border border-[var(--card-border)] bg-[var(--content)] flex items-center justify-between gap-2">
+                  <span>Deterministic Engine</span><span class="px-2 py-0.5 rounded-full badge-accent">Offline Ready</span>
+                </div>
+              </div>
             </div>
           </div>`
       },
       {
         id: "live-watch-context",
-        tab: "2. Live Watch & Context Strip",
-        title: "Scene 2 — Calm Live Watch & Persistent Session Context Strip",
-        goal: "Keep morning state visible on every closed bar—even when no trade triggers—so the trader always knows today's active Fair Price (or Relocated Box), volatility bracket tier (25/38 vs. 50/76), 15m ORB, VWAP, and RVOL.",
-        wireTitle: "Live Watch · Resting Armed State",
-        wireBadge: "09:30 Open Anchored",
+        tab: "2. Armed Perimeter & Session",
+        title: "Scene 2 — Armed Perimeter, CME Session Context & Calm Simplicity",
+        goal: "Make Armed vs. Disarmed unmistakable around the entire watch box, clearly show the active CME session/holiday period and benchmark, and tuck technical details & simulation tools into collapsed footer links.",
+        wireTitle: "Live Watch · Whole-Box Armed Highlight",
+        wireBadge: "ARMED · Monitoring",
         wireBadgeCls: "badge-success",
-        safety: "Noise bars stay quietly filtered inside Stage 0 (0 LLM tokens). The Session Context Strip updates deterministically on every close without interrupting with modal popups.",
+        safety: "When Disarmed/Paused, the entire frame switches to a dashed amber border with zero alerts firing. When CME is closed (holiday/weekend/maintenance), the countdown clearly states market closure.",
         steps: [
-          "Exchange ET clock counts down to the next closed bar (e.g. 'Next 5m close in 01:42').",
-          "Subtitle confirms the armed playbook ('Playbook: JJ Simon Full Session (2 armed)').",
-          "Persistent Session Context Strip shows Anchor Status, Fair Price (+ 'Relocated Box' tag when balance box shifts it), Bracket Tier, 15m ORB range, VWAP, and RVOL.",
-          "Quick pill 'JJ Simon Playbook: ON/OFF' allows instant toggling directly from Live Watch without opening Configure."
+          "Prominent FastPath Trading full logo (icon + wordmark) anchors the top header; Rockson Probabilities sits quietly in the footer.",
+          "Whole-box #live-watch-perimeter glows emerald when Armed, switches to dashed amber when Disarmed, or solid rose when Risk-Locked.",
+          "Session pill explains whether you are in RTH, Pre-Market, Overnight Globex ETH, Maintenance, Weekend, or Holiday Hours — and what setups measure against.",
+          "Bottom links keep the main screen serene: 'Show session & scan details', 'Simulation & override tools', and 'Change configuration ->'."
         ],
         contracts: [
-          "#live-scope-subtitle | #btn-quick-jjsimon-playbook",
-          "#session-context-strip | #session-anchor-badge",
-          "#btn-toggle-anchor-drawer | #brand-rockson-logo",
-          "GET /api/watchman/session-bars?symbol=MNQ&timeframe=5m",
-          "SessionContextTelemetry (returned on every EvaluateCloseResponse)"
+          "#brand-fastpath-logo | #brand-rockson-logo",
+          "#live-watch-perimeter[data-watch-state=armed|paused|locked]",
+          "#live-armed-banner | #live-mode-tag | #btn-pause-resume",
+          "#live-market-session-badge | #live-market-session-note",
+          "#btn-toggle-details | #btn-toggle-sandbox | #btn-inline-open-config"
         ],
         wireframeHtml: `
           <div class="space-y-2.5">
-            <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
-              <div class="flex items-baseline gap-1.5">
-                <span class="font-bold text-sm text-[var(--foreground)]">FastPath</span>
-                <span class="text-xs text-[var(--muted-foreground)]">Trading</span>
+            <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <span class="px-2.5 py-1 rounded-lg badge-accent font-bold text-xs">FP Logo · FAST PATH TRADING</span>
               </div>
               <div class="flex items-center gap-1.5 text-xs">
                 <span class="px-2 py-0.5 rounded-full badge-success">Live Watch</span>
                 <span class="px-2 py-0.5 rounded-full badge-muted">Configure</span>
               </div>
             </div>
-            <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <div class="flex items-center gap-2">
-                  <span class="font-mono font-bold text-base text-[var(--foreground)]">MNQ · 5m</span>
-                  <span class="px-2 py-0.5 rounded-full badge-success text-xs font-semibold">Live</span>
-                </div>
-                <div class="text-[var(--muted-foreground)] mt-0.5">Playbook: JJ Simon Full Session (2 armed) · +15m/1h context · Alert &gt;= A</div>
+            <div class="rounded-2xl border-2 border-[var(--success)] overflow-hidden bg-[var(--card)]">
+              <div class="px-3.5 py-2 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2 badge-success">
+                <span class="font-mono font-bold">&#9679; ARMED · MONITORING BAR CLOSES</span>
+                <span class="px-2.5 py-1 rounded-lg border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] font-semibold">Disarm / Pause</span>
               </div>
-              <div class="flex items-center gap-2">
-                <span class="px-2.5 py-1 rounded-lg badge-muted">Session Anchors</span>
+              <div class="p-3.5 border-b border-[var(--card-border)] flex flex-wrap items-center justify-between gap-3">
+                <div class="space-y-1">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="font-mono font-bold text-base text-[var(--foreground)]">MNQ · 5m</span>
+                    <span class="px-2 py-0.5 rounded-full badge-warning font-mono font-semibold">Holiday Closed · Christmas Day</span>
+                  </div>
+                  <div class="text-[var(--muted-foreground)]">Playbook: JJ Simon Full Session (2 armed) · Alert &gt;= A</div>
+                </div>
                 <div class="text-right font-mono">
-                  <div class="font-bold text-[var(--foreground)]">09:55:18 ET</div>
-                  <div class="text-[var(--muted-foreground)]">Next 5m in 04:42</div>
+                  <div class="font-bold text-[var(--foreground)]">10:30:18 ET</div>
+                  <div class="text-[var(--muted-foreground)]">Waiting for next RTH session</div>
                 </div>
               </div>
-            </div>
-            <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 font-mono">
-              <div class="flex flex-wrap items-center gap-2.5">
-                <span class="px-2 py-0.5 rounded-full badge-success">09:30 Open Anchored</span>
-                <span>Fair Price: <strong class="text-[var(--foreground)]">21430.00</strong> <span class="px-1.5 py-0.5 rounded badge-warning">Relocated Box</span></span>
-                <span>Bracket: <strong class="text-[var(--foreground)]">25/38</strong> (18.0pt)</span>
-                <span>ORB: <strong class="text-[var(--foreground)]">21426–21466</strong></span>
+              <div class="p-5 text-center space-y-1.5">
+                <div class="font-bold text-base text-[var(--foreground)]">Armed — Waiting for CME reopen (MNQ · 5m)</div>
+                <div class="text-[var(--muted-foreground)]">CME equity index futures are closed for Christmas Day. Live setups measure against the next 09:30 ET RTH Open.</div>
               </div>
-              <div class="text-[var(--muted-foreground)]">VWAP <strong class="text-[var(--foreground)]">21458.85</strong> · RVOL <strong class="text-[var(--foreground)]">1.12x</strong></div>
-            </div>
-            <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-5 text-center space-y-2">
-              <div class="font-bold text-base text-[var(--foreground)]">Watching MNQ on 5m candle closes</div>
-              <div class="text-[var(--muted-foreground)]">Last close: Waiting for displacement/BOS confirmation — standing pat.</div>
-              <div class="flex flex-wrap justify-center gap-2 pt-1">
-                <span class="px-2.5 py-1 rounded-full badge-success">JJ Simon Playbook: ON</span>
-                <span class="px-2.5 py-1 rounded-full badge-warning">Simulate 09:45 ET Late Start</span>
+              <div class="border-t border-[var(--card-border)] bg-[var(--content)] px-3.5 py-2.5 flex flex-wrap justify-center gap-4 text-[var(--muted-foreground)] underline">
+                <span>Show session &amp; scan details</span>
+                <span>Simulation &amp; override tools</span>
+                <span>Change configuration &rarr;</span>
               </div>
             </div>
             <div class="border-t border-[var(--card-border)] pt-2 px-1 flex items-center justify-between text-[var(--muted-foreground)]">
-              <span class="px-2 py-0.5 rounded badge-muted font-semibold">Rockson Probabilities (landscape logo)</span>
+              <span class="px-2 py-0.5 rounded badge-muted">Rockson Probabilities (quiet footer)</span>
               <span class="font-mono">Standalone Offline (only when offline)</span>
             </div>
           </div>`

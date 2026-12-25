@@ -1183,3 +1183,66 @@ export const AnalyticsSummarySchema = z
   })
   .strict();
 export type AnalyticsSummary = z.infer<typeof AnalyticsSummarySchema>;
+
+export const AIProviderDiagnosticStatusSchema = z.enum([
+  "verified",
+  "configured_untested",
+  "missing_env_var",
+  "unreachable",
+  "offline_mock",
+]);
+export type AIProviderDiagnosticStatus = z.infer<
+  typeof AIProviderDiagnosticStatusSchema
+>;
+
+export const AIProviderStatusItemSchema = z
+  .object({
+    provider_id: LLMProviderNameSchema,
+    display_name: z.string().min(1),
+    api_key_env_var: z.string().nullable().optional(),
+    env_var_present: z.boolean(),
+    active_for_tasks: z.array(TaskTypeSchema).default([]),
+    status: AIProviderDiagnosticStatusSchema,
+    default_model_id: z.string().min(1),
+    endpoint_hint: z.string().min(1),
+    last_tested_at_utc: z.string().nullable().optional(),
+    latency_ms: z.number().min(0).nullable().optional(),
+    status_detail: z.string().min(1),
+  })
+  .strict();
+export type AIProviderStatusItem = z.infer<typeof AIProviderStatusItemSchema>;
+
+export const AIProviderTestRequestSchema = z
+  .object({
+    provider_id: LLMProviderNameSchema,
+    model_id: z.string().nullable().optional(),
+    api_key_env_var: z
+      .string()
+      .regex(
+        /^[A-Z][A-Z0-9_]*$/,
+        "api_key_env_var must be an uppercase env var identifier (e.g. OPENROUTER_API_KEY)"
+      )
+      .nullable()
+      .optional(),
+    api_base: z.string().nullable().optional(),
+  })
+  .strict();
+export type AIProviderTestRequest = z.infer<typeof AIProviderTestRequestSchema>;
+
+export const AIProviderTestResponseSchema = z
+  .object({
+    provider_id: LLMProviderNameSchema,
+    ok: z.boolean(),
+    status: AIProviderDiagnosticStatusSchema,
+    latency_ms: z.number().min(0),
+    tested_at_utc: z.string().min(1),
+    model_tested: z.string().min(1),
+    env_var_checked: z.string().nullable().optional(),
+    env_var_present: z.boolean(),
+    message: z.string().min(1),
+  })
+  .strict();
+export type AIProviderTestResponse = z.infer<
+  typeof AIProviderTestResponseSchema
+>;
+

@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { resetOfflineWatchmanState } from "../lib/apiClient";
 
-describe("VerdictWatchman App (Slice 1)", () => {
+describe("VerdictWatchman App (Slices 1–6)", () => {
   beforeEach(() => {
     resetOfflineWatchmanState();
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Failed to fetch"));
@@ -16,14 +16,16 @@ describe("VerdictWatchman App (Slice 1)", () => {
     });
   });
 
-  it("renders minimalist Live Watch shell with single H1, ET clock, and pause/resume toggle", async () => {
+  it("renders prominent FastPath Trading logo, armed perimeter highlight, session badge, and collapsed details/sandbox panels", async () => {
     const user = userEvent.setup();
     render(<App />);
 
     const headings = screen.getAllByRole("heading", { level: 1 });
     expect(headings).toHaveLength(1);
-    expect(within(headings[0]).getByText("FastPath")).toBeInTheDocument();
-    expect(within(headings[0]).getByText("Trading")).toBeInTheDocument();
+    expect(within(headings[0]).getByAltText("FastPath Trading")).toHaveAttribute(
+      "src",
+      "/branding/fastpath-trading-logo-w-name-landscape-transparent.png"
+    );
     expect(screen.getByAltText("Rockson Probabilities")).toHaveAttribute(
       "src",
       "/branding/rock-prob-logo-w-name-landscape-transparent.png"
@@ -34,22 +36,30 @@ describe("VerdictWatchman App (Slice 1)", () => {
 
     expect(document.getElementById("live-scope-title")).toHaveTextContent("MNQ · 5m");
     expect(document.getElementById("live-et-clock")?.textContent).toMatch(/^\d{2}:\d{2}:\d{2} ET$/);
-    expect(document.getElementById("live-mode-tag")).toHaveTextContent("Live");
+    expect(document.getElementById("live-market-session-badge")).not.toBeNull();
+    expect(document.getElementById("live-details-panel")).toBeNull();
+    expect(document.getElementById("live-sandbox-panel")).toBeNull();
+
+    const perimeter = document.getElementById("live-watch-perimeter");
+    expect(perimeter).toHaveAttribute("data-watch-state", "armed");
+    expect(document.getElementById("live-mode-tag")).toHaveTextContent("Armed");
 
     const pauseBtn = document.getElementById("btn-pause-resume") as HTMLButtonElement;
-    expect(pauseBtn).toHaveTextContent("Pause");
+    expect(pauseBtn).toHaveTextContent("Disarm / Pause");
     await user.click(pauseBtn);
 
-    expect(pauseBtn).toHaveTextContent("Resume Live");
-    expect(document.getElementById("live-mode-tag")).toHaveTextContent("Paused");
+    expect(perimeter).toHaveAttribute("data-watch-state", "paused");
+    expect(pauseBtn).toHaveTextContent("Arm Live Watch");
+    expect(document.getElementById("live-mode-tag")).toHaveTextContent("Disarmed");
     expect(document.getElementById("live-countdown")).toHaveTextContent("Live monitoring paused");
 
     await user.click(pauseBtn);
-    expect(pauseBtn).toHaveTextContent("Pause");
-    expect(document.getElementById("live-mode-tag")).toHaveTextContent("Live");
+    expect(perimeter).toHaveAttribute("data-watch-state", "armed");
+    expect(pauseBtn).toHaveTextContent("Disarm / Pause");
+    expect(document.getElementById("live-mode-tag")).toHaveTextContent("Armed");
   });
 
-  it("evaluates clean MNQ ORB, shows USD + CAD verdict card, Why toggle, Copy, Proof modal, and logs Won", async () => {
+  it("evaluates clean MNQ ORB from sandbox drawer, shows verdict card, Why toggle, Copy, Proof modal, and logs Won", async () => {
     const user = userEvent.setup();
     render(<App />);
 
@@ -57,6 +67,7 @@ describe("VerdictWatchman App (Slice 1)", () => {
       expect(screen.getByTestId("watchman-mode-badge")).toHaveTextContent("Standalone Offline");
     });
 
+    await user.click(document.getElementById("btn-toggle-sandbox") as HTMLButtonElement);
     await user.click(document.getElementById("btn-eval-clean-orb") as HTMLButtonElement);
 
     await waitFor(() => {
@@ -72,7 +83,7 @@ describe("VerdictWatchman App (Slice 1)", () => {
     await user.click(document.getElementById("btn-toggle-why") as HTMLButtonElement);
     expect(document.getElementById("verdict-why-panel")).not.toBeNull();
 
-    // Copy Bracket (spy after userEvent.setup() installs its clipboard stub)
+    // Copy Bracket
     const writeTextSpy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
     const copyBtn = document.getElementById("btn-copy-bracket") as HTMLButtonElement;
     await user.click(copyBtn);
@@ -101,10 +112,50 @@ describe("VerdictWatchman App (Slice 1)", () => {
     expect(document.getElementById("btn-header-prop-pill")?.textContent).not.toEqual(pillBefore);
   });
 
-  it("downsizes risk and R-target in Configure when stage switches to EVAL_NEAR_TARGET", async () => {
+  it("locks Configure settings by default until Unlock is clicked, while allowing AI provider connection tests", async () => {
     const user = userEvent.setup();
     render(<App />);
 
+    await user.click(document.getElementById("btn-tab-config") as HTMLButtonElement);
+    expect(document.getElementById("view-config")).not.toBeNull();
+    expect(document.getElementById("cfg-edit-guard-banner")).toHaveAttribute(
+      "data-config-locked",
+      "true"
+    );
+
+    const stageSelect = document.getElementById("cfg-account-stage") as HTMLSelectElement;
+    expect(stageSelect).toBeDisabled();
+
+    // AI connection test buttons stay usable even when configuration is locked
+    await waitFor(() => {
+      expect(document.getElementById("ai-provider-status-grid")).not.toBeNull();
+    });
+    await user.click(document.getElementById("btn-test-ai-mock") as HTMLButtonElement);
+    await waitFor(() => {
+      expect(screen.getByTestId("ai-status-mock")).toHaveTextContent("Built-In Offline Ready");
+    });
+    await user.click(document.getElementById("btn-test-ai-openrouter") as HTMLButtonElement);
+    await waitFor(() => {
+      expect(screen.getByTestId("ai-status-openrouter")).toHaveTextContent("Env Var Not Set");
+    });
+
+    // Explicit unlock enables editing; Lock Settings re-locks it
+    await user.click(document.getElementById("btn-unlock-config") as HTMLButtonElement);
+    expect(document.getElementById("cfg-edit-guard-banner")).toHaveAttribute(
+      "data-config-locked",
+      "false"
+    );
+    expect(stageSelect).not.toBeDisabled();
+
+    await user.click(document.getElementById("btn-lock-config") as HTMLButtonElement);
+    expect(stageSelect).toBeDisabled();
+  });
+
+  it("downsizes risk and R-target in Configure when unlocked and stage switches to EVAL_NEAR_TARGET", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(document.getElementById("btn-toggle-sandbox") as HTMLButtonElement);
     await user.click(document.getElementById("btn-eval-clean-orb") as HTMLButtonElement);
     await waitFor(() => {
       expect(document.getElementById("verdict-target-label")).toHaveTextContent("Target (+2.00R)");
@@ -112,8 +163,7 @@ describe("VerdictWatchman App (Slice 1)", () => {
     const freshRiskText = document.getElementById("verdict-risk")?.textContent ?? "";
 
     await user.click(document.getElementById("btn-tab-config") as HTMLButtonElement);
-    expect(document.getElementById("view-config")).not.toBeNull();
-
+    await user.click(document.getElementById("btn-unlock-config") as HTMLButtonElement);
     const stageSelect = document.getElementById("cfg-account-stage") as HTMLSelectElement;
     await user.selectOptions(stageSelect, "EVAL_NEAR_TARGET");
 
@@ -125,11 +175,12 @@ describe("VerdictWatchman App (Slice 1)", () => {
     expect(document.getElementById("verdict-rationale")?.textContent).toContain("EVAL_NEAR_TARGET");
   });
 
-  it("rejects api_key YAML and accepts valid custom RuleProfile YAML in Configure", async () => {
+  it("rejects api_key YAML and accepts valid custom RuleProfile YAML in Configure after unlocking", async () => {
     const user = userEvent.setup();
     render(<App />);
 
     await user.click(document.getElementById("btn-tab-config") as HTMLButtonElement);
+    await user.click(document.getElementById("btn-unlock-config") as HTMLButtonElement);
     await user.click(document.getElementById("btn-toggle-yaml") as HTMLButtonElement);
 
     const editor = document.getElementById("cfg-yaml-editor") as HTMLTextAreaElement;
@@ -173,6 +224,7 @@ describe("VerdictWatchman App (Slice 1)", () => {
     const user = userEvent.setup();
     render(<App />);
 
+    await user.click(document.getElementById("btn-toggle-sandbox") as HTMLButtonElement);
     await user.click(document.getElementById("btn-eval-vwap-reclaim") as HTMLButtonElement);
     await waitFor(() => {
       expect(document.getElementById("card-state-verdict")).not.toBeNull();
@@ -206,6 +258,7 @@ describe("VerdictWatchman App (Slice 1)", () => {
     render(<App />);
 
     await user.click(document.getElementById("btn-tab-config") as HTMLButtonElement);
+    await user.click(document.getElementById("btn-unlock-config") as HTMLButtonElement);
     await waitFor(() => {
       expect(document.getElementById("btn-seed-portfolio")).not.toBeNull();
     });
@@ -218,6 +271,7 @@ describe("VerdictWatchman App (Slice 1)", () => {
     });
 
     await user.click(document.getElementById("btn-tab-live") as HTMLButtonElement);
+    await user.click(document.getElementById("btn-toggle-sandbox") as HTMLButtonElement);
     await user.click(document.getElementById("btn-eval-clean-orb") as HTMLButtonElement);
 
     await waitFor(() => {
@@ -243,10 +297,13 @@ describe("VerdictWatchman App (Slice 1)", () => {
     const user = userEvent.setup();
     render(<App />);
 
+    await user.click(document.getElementById("btn-toggle-sandbox") as HTMLButtonElement);
+    await user.click(document.getElementById("btn-toggle-details") as HTMLButtonElement);
+
     // 1. Shock News Drift toggle vetoes Fair Price Reversion at Stage 1
     await user.click(document.getElementById("btn-toggle-news-drift") as HTMLButtonElement);
     expect(document.getElementById("btn-toggle-news-drift")).toHaveTextContent(
-      "Shock News Drift: ON"
+      "Simulate Shock News Drift: ON"
     );
     await user.click(document.getElementById("btn-eval-fair-price-rev") as HTMLButtonElement);
     await waitFor(() => {
@@ -286,6 +343,7 @@ describe("VerdictWatchman App (Slice 1)", () => {
     const user = userEvent.setup();
     render(<App />);
 
+    await user.click(document.getElementById("btn-toggle-sandbox") as HTMLButtonElement);
     await user.click(document.getElementById("btn-eval-opening-drive") as HTMLButtonElement);
     await waitFor(() => {
       expect(document.getElementById("card-state-verdict")).not.toBeNull();
@@ -300,14 +358,12 @@ describe("VerdictWatchman App (Slice 1)", () => {
       /Entry window · \d{2}:\d{2} left/
     );
 
-    // 1-click bare-number copy chip copies strictly numeric price string
     const writeTextSpy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
     await user.click(document.getElementById("btn-copy-entry") as HTMLButtonElement);
     expect(writeTextSpy).toHaveBeenCalledTimes(1);
     const copiedVal = writeTextSpy.mock.calls[0]?.[0] ?? "";
     expect(copiedVal).toMatch(/^\d+\.\d{2}$/);
 
-    // Mark Taken -> Active Position Strip appears with Close Won button
     await user.click(document.getElementById("btn-take-position") as HTMLButtonElement);
     await waitFor(() => {
       expect(document.getElementById("active-position-strip")).not.toBeNull();
@@ -325,6 +381,7 @@ describe("VerdictWatchman App (Slice 1)", () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
       render(<App />);
 
+      await user.click(document.getElementById("btn-toggle-sandbox") as HTMLButtonElement);
       await user.click(document.getElementById("btn-eval-fair-price-rev") as HTMLButtonElement);
       await waitFor(() => {
         expect(document.getElementById("card-state-verdict")).not.toBeNull();
@@ -332,7 +389,6 @@ describe("VerdictWatchman App (Slice 1)", () => {
       const copyBtn = document.getElementById("btn-copy-bracket") as HTMLButtonElement;
       expect(copyBtn).not.toBeDisabled();
 
-      // Advance past 180s window
       vi.advanceTimersByTime(181_000);
       await waitFor(() => {
         expect(document.getElementById("signal-validity-pill")).toHaveTextContent("Signal Expired");
@@ -348,17 +404,21 @@ describe("VerdictWatchman App (Slice 1)", () => {
     }
   });
 
-  it("arms JJ Simon Full Session Playbook across Opening Drive (50/76) and Fair Price Reversion (25/38) with Session Context Strip", async () => {
+  it("arms JJ Simon Full Session Playbook in Configure across Opening Drive (50/76) and Fair Price Reversion (25/38)", async () => {
     const user = userEvent.setup();
     render(<App />);
 
-    const quickBtn = document.getElementById("btn-quick-jjsimon-playbook") as HTMLButtonElement;
-    expect(quickBtn).toHaveTextContent("JJ Simon Playbook: OFF");
-    await user.click(quickBtn);
-    expect(quickBtn).toHaveTextContent("JJ Simon Playbook: ON");
+    await user.click(document.getElementById("btn-tab-config") as HTMLButtonElement);
+    await user.click(document.getElementById("btn-unlock-config") as HTMLButtonElement);
+    await user.click(document.getElementById("btn-preset-jjsimon") as HTMLButtonElement);
+    await user.click(document.getElementById("btn-tab-live") as HTMLButtonElement);
+
     expect(document.getElementById("live-scope-subtitle")?.textContent).toContain(
       "Playbook: JJ Simon Full Session (2 armed)"
     );
+
+    await user.click(document.getElementById("btn-toggle-sandbox") as HTMLButtonElement);
+    await user.click(document.getElementById("btn-toggle-details") as HTMLButtonElement);
 
     // Early session Opening Drive (50/76)
     await user.click(document.getElementById("btn-eval-opening-drive") as HTMLButtonElement);
@@ -371,7 +431,7 @@ describe("VerdictWatchman App (Slice 1)", () => {
     );
     expect(document.getElementById("session-context-strip")?.textContent).toContain("21431.00");
 
-    // Back to watch -> Fair Price Reversion (25/38) fires automatically without changing pattern dropdown
+    // Back to watch -> Fair Price Reversion (25/38) fires automatically without changing preset
     await user.click(document.getElementById("btn-back-to-watch") as HTMLButtonElement);
     await user.click(document.getElementById("btn-eval-fair-price-rev") as HTMLButtonElement);
     await waitFor(() => {
@@ -382,12 +442,14 @@ describe("VerdictWatchman App (Slice 1)", () => {
     expect(document.getElementById("session-context-strip")?.textContent).toContain("21430.00");
   });
 
-  it("blocks late-start 09:45 ET evaluation until manual SessionAnchorOverride restores the Fair Price anchor", async () => {
+  it("auto-opens details/override drawer on late-start 09:45 ET SESSION_ANCHOR_MISSING until override restores anchor", async () => {
     const user = userEvent.setup();
     render(<App />);
 
+    await user.click(document.getElementById("btn-toggle-sandbox") as HTMLButtonElement);
     await user.click(document.getElementById("btn-sim-late-start") as HTMLButtonElement);
     await waitFor(() => {
+      expect(document.getElementById("live-details-panel")).not.toBeNull();
       expect(document.getElementById("session-anchor-badge")).toHaveTextContent(
         "Anchor Missing (Late Start)"
       );
@@ -397,7 +459,6 @@ describe("VerdictWatchman App (Slice 1)", () => {
       "SESSION_ANCHOR_MISSING"
     );
 
-    // Fill 09:30 chart values and apply override -> Fair Price Short verdict appears
     await user.click(document.getElementById("btn-prefill-morning-anchors") as HTMLButtonElement);
     await user.click(document.getElementById("btn-apply-anchor-override") as HTMLButtonElement);
 
@@ -411,4 +472,3 @@ describe("VerdictWatchman App (Slice 1)", () => {
     expect(document.getElementById("verdict-atm-hint")).toHaveTextContent("ATM 25/38");
   });
 });
-

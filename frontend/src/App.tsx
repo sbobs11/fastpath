@@ -10,9 +10,11 @@ import {
   deleteWatchmanAccount,
   evaluateBarClose,
   exportOutcomesCsv,
+  fetchAiProviderStatuses,
   fetchAnalyticsSummary,
   fetchIbkrPaperStatus,
   fetchProofRecord,
+  fetchRoutingConfigs,
   fetchTradeOutcomes,
   fetchWatchmanState,
   importRuleProfileYaml,
@@ -20,17 +22,22 @@ import {
   recordTradeOutcome,
   seedDemoPortfolio,
   stageIbkrPaperPlan,
+  testAiProviderConnection,
   updateActiveAccount,
+  updateRoutingConfig,
   updateRoutingPolicy,
   upsertWatchmanAccount,
 } from "./lib/apiClient";
 import {
+  AIProviderStatusItem,
   AccountStage,
   AccountState,
   AnalyticsSummary,
   ClassicPatternId,
   ConflictResolutionPolicy,
   FuturesRootSymbol,
+  LLMProviderName,
+  LLMRouteConfig,
   OHLCVBar,
   PortfolioRoutingPolicy,
   ProvenanceRecord,
@@ -42,6 +49,7 @@ import {
   SetupGrade,
   SetupTimeframe,
   TailoredOrderPlan,
+  TaskType,
   TradeOutcome,
 } from "./types/contracts";
 
@@ -176,6 +184,9 @@ export function App() {
     enable_rotation_queue: false,
     prefer_funded_on_a_plus: true,
   });
+  const [aiStatuses, setAiStatuses] = useState<AIProviderStatusItem[]>([]);
+  const [llmRoutes, setLlmRoutes] = useState<LLMRouteConfig[]>([]);
+  const [testingProviderId, setTestingProviderId] = useState<LLMProviderName | "all" | null>(null);
 
   useEffect(() => {
     if (!envelope) return;
@@ -197,11 +208,13 @@ export function App() {
   useEffect(() => {
     let active = true;
     async function hydrate() {
-      const [stateRes, outRes, anaRes, ibkrRes] = await Promise.all([
+      const [stateRes, outRes, anaRes, ibkrRes, aiRes, routesRes] = await Promise.all([
         fetchWatchmanState(),
         fetchTradeOutcomes(),
         fetchAnalyticsSummary(),
         fetchIbkrPaperStatus(),
+        fetchAiProviderStatuses(),
+        fetchRoutingConfigs(),
       ]);
       if (!active) return;
       if (stateRes.data.rule_profiles.length > 0) {
@@ -220,6 +233,8 @@ export function App() {
       setOutcomes(outRes.data);
       setAnalytics(anaRes.data);
       setIbkrStatus(ibkrRes.data);
+      setAiStatuses(aiRes.data);
+      setLlmRoutes(routesRes.data);
     }
     void hydrate();
     return () => {
@@ -375,14 +390,6 @@ export function App() {
       await refreshOutcomesAndAnalytics();
     } finally {
       setIsEvaluating(false);
-    }
-  };
-
-  const handleToggleQuickJjSimonPlaybook = () => {
-    if (playbookPreset === "jjsimon_full_session") {
-      handleSelectPlaybookPreset("single_custom");
-    } else {
-      handleSelectPlaybookPreset("jjsimon_full_session");
     }
   };
 
@@ -798,6 +805,110 @@ export function App() {
     setRoutingPolicy(res.data);
   };
 
+  const applyProbeResultToStatuses = (result: {
+    provider_id: LLMProviderName;
+    status: AIProviderStatusItem["status"];
+    tested_at_utc: string;
+    latency_ms: number;
+    env_var_present: boolean;
+    message: string;
+  }) => {
+    setAiStatuses((prev) =>
+      prev.map((item) =>
+        item.provider_id === result.provider_id
+          ? {
+              ...item,
+              status: result.status,
+              env_var_present: result.env_var_present,
+              last_tested_at_utc: result.tested_at_utc,
+              latency_ms: result.latency_ms,
+              status_detail: result.message,
+            }
+          : item
+      )
+    );
+  };
+
+  const handleTestAiProvider = async (providerId: LLMProviderName) => {
+    setTestingProviderId(providerId);
+    try {
+      const routeForProvider = llmRoutes.find((r) => r.provider === providerId);
+      const res = await testAiProviderConnection({
+        provider_id: providerId,
+        model_id: routeForProvider?.model_id ?? null,
+        api_key_env_var: routeForProvider?.api_key_env_var ?? null,
+        api_base: routeForProvider?.api_base ?? null,
+      });
+      setDataSource(res.source);
+      applyProbeResultToStatuses(res.data);
+    } finally {
+      setTestingProviderId(null);
+    }
+  };
+
+  const handleTestAllAiProviders = async () => {
+    setTestingProviderId("all");
+    try {
+      const targets: LLMProviderName[] =
+        aiStatuses.length > 0
+          ? aiStatuses.map((s) => s.provider_id)
+          : ["openrouter", "gemini", "anthropic", "openai", "ollama", "mock"];
+      for (const providerId of targets) {
+        const routeForProvider = llmRoutes.find((r) => r.provider === providerId);
+        const res = await testAiProviderConnection({
+          provider_id: providerId,
+          model_id: routeForProvider?.model_id ?? null,
+          api_key_env_var: routeForProvider?.api_key_env_var ?? null,
+          api_base: routeForProvider?.api_base ?? null,
+        });
+        setDataSource(res.source);
+        applyProbeResultToStatuses(res.data);
+      }
+    } finally {
+      setTestingProviderId(null);
+    }
+  };
+
+  const handleUpdateLlmRoute = async (taskType: TaskType, provider: LLMProviderName) => {
+    const existing = llmRoutes.find((r) => r.task_type === taskType);
+    const defaultModelMap: Record<LLMProviderName, string> = {
+      mock:
+        taskType === "chart_vision"
+          ? "mock/rockson-vision-v1"
+          : taskType === "eod_review"
+            ? "mock/rockson-eod-v1"
+            : "mock/rockson-triage-v1",
+      openrouter: "google/gemini-2.0-flash-lite-001",
+      gemini: "gemini-2.0-flash",
+      anthropic: "claude-3-5-haiku-latest",
+      openai: "gpt-4o-mini",
+      ollama: "llama3.2",
+    };
+    const envVarMap: Record<LLMProviderName, string | null> = {
+      mock: null,
+      openrouter: "OPENROUTER_API_KEY",
+      gemini: "GEMINI_API_KEY",
+      anthropic: "ANTHROPIC_API_KEY",
+      openai: "OPENAI_API_KEY",
+      ollama: null,
+    };
+    const nextRoute: LLMRouteConfig = {
+      task_type: taskType,
+      provider,
+      model_id: defaultModelMap[provider],
+      temperature: existing?.temperature ?? (taskType === "eod_review" ? 0.2 : 0.1),
+      max_tokens: existing?.max_tokens ?? (taskType === "eod_review" ? 1536 : 1024),
+      timeout_seconds: existing?.timeout_seconds ?? 15.0,
+      api_base: provider === "ollama" ? existing?.api_base ?? null : null,
+      api_key_env_var: envVarMap[provider],
+    };
+    const res = await updateRoutingConfig(nextRoute);
+    setDataSource(res.source);
+    setLlmRoutes(res.data);
+    const refreshed = await fetchAiProviderStatuses();
+    setAiStatuses(refreshed.data);
+  };
+
   const remainingDaily = Math.round(
     activeProfile.max_daily_loss_usd + activeAccount.realized_daily_pnl_usd
   );
@@ -813,25 +924,15 @@ export function App() {
     <div className="min-h-screen bg-[#06090f] text-slate-100">
       <header className="border-b border-slate-800/80">
         <div className="mx-auto flex max-w-[680px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-            <svg
-              width="22"
-              height="22"
-              viewBox="0 0 24 24"
-              fill="none"
-              aria-hidden="true"
-              className="shrink-0"
-            >
-              <path
-                d="M5 17V12M10 17V7M15 17V10M20 17V5"
-                stroke="#10b981"
-                strokeWidth="2"
-                strokeLinecap="round"
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
+            <h1 className="flex items-center">
+              <img
+                id="brand-fastpath-logo"
+                src="/branding/fastpath-trading-logo-w-name-landscape-transparent.png"
+                alt="FastPath Trading"
+                className="h-9 w-auto select-none sm:h-10"
               />
-            </svg>
-            <h1 className="flex items-baseline gap-1.5 tracking-tight">
-              <span className="text-base font-semibold text-slate-50">FastPath</span>
-              <span className="text-xs font-normal text-slate-400">Trading</span>
+              <span className="sr-only">FastPath Trading</span>
             </h1>
             <button
               id="btn-header-prop-pill"
@@ -927,7 +1028,6 @@ export function App() {
             onTogglePause={() => setIsLive((prev) => !prev)}
             onToggleWhy={() => setWhyOpen((prev) => !prev)}
             onToggleNewsDrift={() => setNewsDriftActive((prev) => !prev)}
-            onToggleQuickJjSimonPlaybook={handleToggleQuickJjSimonPlaybook}
             onApplyAnchorOverride={handleApplyAnchorOverride}
             onClearAnchorOverride={handleClearAnchorOverride}
             onSimulateLateStart={handleSimulateLateStart}
@@ -970,6 +1070,9 @@ export function App() {
             ibkrStatus={ibkrStatus}
             accounts={accounts}
             routingPolicy={routingPolicy}
+            aiStatuses={aiStatuses}
+            llmRoutes={llmRoutes}
+            testingProviderId={testingProviderId}
             onChangeSymbol={setSymbol}
             onChangeTimeframe={setTimeframe}
             onChangePattern={handleChangeSinglePattern}
@@ -995,6 +1098,9 @@ export function App() {
             onDeleteAccount={handleDeleteAccount}
             onSeedDemoPortfolio={handleSeedDemoPortfolio}
             onUpdateRoutingPolicy={handleUpdateRoutingPolicy}
+            onTestAiProvider={handleTestAiProvider}
+            onTestAllAiProviders={handleTestAllAiProviders}
+            onUpdateLlmRoute={handleUpdateLlmRoute}
           />
         )}
       </main>
@@ -1004,7 +1110,7 @@ export function App() {
           id="brand-rockson-logo"
           src="/branding/rock-prob-logo-w-name-landscape-transparent.png"
           alt="Rockson Probabilities"
-          className="h-6 w-auto select-none opacity-75 transition-opacity hover:opacity-100"
+          className="h-5 w-auto select-none opacity-60 transition-opacity hover:opacity-90"
         />
         {dataSource === "offline" ? (
           <span

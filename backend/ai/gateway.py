@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import os
 import re
+import time
+import urllib.request
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Final
@@ -13,6 +16,10 @@ from typing import Any, Final
 import litellm
 
 from backend.core.schemas import (
+    AIProviderDiagnosticStatus,
+    AIProviderStatusItem,
+    AIProviderTestRequest,
+    AIProviderTestResponse,
     EODReviewSummary,
     LLMProviderName,
     LLMRouteConfig,
@@ -56,6 +63,68 @@ _CODE_FENCE_RE: Final[re.Pattern[str]] = re.compile(
     r"^```(?:json)?\s*\n?(.*?)\n?```$",
     re.DOTALL | re.IGNORECASE,
 )
+
+_PROVIDER_ORDER: Final[tuple[LLMProviderName, ...]] = (
+    "openrouter",
+    "gemini",
+    "anthropic",
+    "openai",
+    "ollama",
+    "mock",
+)
+
+_PROVIDER_META: Final[dict[LLMProviderName, tuple[str, str | None, str, str]]] = {
+    "openrouter": (
+        "OpenRouter",
+        "OPENROUTER_API_KEY",
+        "google/gemini-2.0-flash-lite-001",
+        "openrouter.ai/api/v1",
+    ),
+    "gemini": (
+        "Google Gemini",
+        "GEMINI_API_KEY",
+        "gemini-2.0-flash",
+        "generativelanguage.googleapis.com",
+    ),
+    "anthropic": (
+        "Anthropic Claude",
+        "ANTHROPIC_API_KEY",
+        "claude-3-5-haiku-latest",
+        "api.anthropic.com",
+    ),
+    "openai": (
+        "OpenAI",
+        "OPENAI_API_KEY",
+        "gpt-4o-mini",
+        "api.openai.com/v1",
+    ),
+    "ollama": (
+        "Ollama (Local)",
+        None,
+        "llama3.2",
+        "127.0.0.1:11434 (local)",
+    ),
+    "mock": (
+        "Built-In Deterministic Engine",
+        None,
+        "mock/rockson-triage-v1",
+        "in-process deterministic engine",
+    ),
+}
+
+_SECRET_ERROR_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
+    re.compile(r"sk-[A-Za-z0-9_-]+"),
+    re.compile(r"AIza[A-Za-z0-9_-]+"),
+    re.compile(r"Bearer\s+\S+", re.IGNORECASE),
+)
+
+
+def _sanitize_probe_error(raw_msg: str) -> str:
+    """Scrub token-like substrings and cap probe error diagnostics."""
+    cleaned = raw_msg.strip() or "Connection probe failed."
+    for pat in _SECRET_ERROR_PATTERNS:
+        cleaned = pat.sub("[REDACTED]", cleaned)
+    return cleaned[:180]
 
 
 def format_litellm_model(provider: LLMProviderName, model_id: str) -> str:
@@ -347,6 +416,7 @@ class LiteLLMGateway:
                 self._routes[task_type] = route
         self._mock_provider = mock_provider if mock_provider is not None else MockLLMProvider()
         self._completion_fn = completion_fn
+        self._provider_test_cache: dict[LLMProviderName, AIProviderTestResponse] = {}
 
     def list_routes(self) -> list[LLMRouteConfig]:
         """Return configured routes in canonical task order."""
@@ -360,6 +430,225 @@ class LiteLLMGateway:
         """Update the route configuration for a task type and return it."""
         self._routes[config.task_type] = config
         return config
+
+    def list_provider_statuses(self) -> list[AIProviderStatusItem]:
+        """Report env-var readiness, active task assignments, and cached probe results."""
+        routes = self.list_routes()
+        items: list[AIProviderStatusItem] = []
+
+        for provider_id in _PROVIDER_ORDER:
+            display_name, default_env_var, default_model_id, endpoint_hint = _PROVIDER_META[
+                provider_id
+            ]
+            active_tasks = [r.task_type for r in routes if r.provider == provider_id]
+            route_env_var = next(
+                (
+                    r.api_key_env_var
+                    for r in routes
+                    if r.provider == provider_id and r.api_key_env_var
+                ),
+                None,
+            )
+            env_var = route_env_var or default_env_var
+            env_var_present = True if env_var is None else bool(os.environ.get(env_var))
+            cached = self._provider_test_cache.get(provider_id)
+
+            status: AIProviderDiagnosticStatus
+            last_tested_at_utc: datetime | None = None
+            latency_ms: float | None = None
+
+            if provider_id == "mock":
+                status = "offline_mock"
+                status_detail = "Built-in deterministic fallback is always ready (0 API cost)."
+                if cached is not None:
+                    last_tested_at_utc = cached.tested_at_utc
+                    latency_ms = cached.latency_ms
+                    status_detail = cached.message
+            elif cached is not None and cached.env_var_present == env_var_present:
+                status = cached.status
+                last_tested_at_utc = cached.tested_at_utc
+                latency_ms = cached.latency_ms
+                status_detail = cached.message
+            elif provider_id == "ollama":
+                status = "configured_untested"
+                status_detail = (
+                    "Local Ollama endpoint configured — click Test Connection to verify."
+                )
+            elif env_var_present:
+                status = "configured_untested"
+                status_detail = (
+                    f"{env_var} is set on the server — click Test Connection to verify."
+                )
+            else:
+                status = "missing_env_var"
+                status_detail = (
+                    f"{env_var} is not set in the server environment — FastPath will use "
+                    "its deterministic offline fallback until configured."
+                )
+
+            items.append(
+                AIProviderStatusItem(
+                    provider_id=provider_id,
+                    display_name=display_name,
+                    api_key_env_var=env_var,
+                    env_var_present=env_var_present,
+                    active_for_tasks=active_tasks,
+                    status=status,
+                    default_model_id=default_model_id,
+                    endpoint_hint=endpoint_hint,
+                    last_tested_at_utc=last_tested_at_utc,
+                    latency_ms=latency_ms,
+                    status_detail=status_detail,
+                )
+            )
+        return items
+
+    async def probe_provider(self, req: AIProviderTestRequest) -> AIProviderTestResponse:
+        """Run a lightweight connectivity check against the requested AI provider."""
+        provider_id = req.provider_id
+        _display_name, default_env_var, default_model_id, _hint = _PROVIDER_META[provider_id]
+        routes = self.list_routes()
+        route_env_var = next(
+            (r.api_key_env_var for r in routes if r.provider == provider_id and r.api_key_env_var),
+            None,
+        )
+        env_var = req.api_key_env_var or route_env_var or default_env_var
+        model_tested = (req.model_id or default_model_id).strip()
+        started = time.perf_counter()
+
+        def _finish(
+            *,
+            ok: bool,
+            status: AIProviderDiagnosticStatus,
+            env_var_present: bool,
+            message: str,
+        ) -> AIProviderTestResponse:
+            elapsed = round(max(0.0, (time.perf_counter() - started) * 1000.0), 2)
+            resp = AIProviderTestResponse(
+                provider_id=provider_id,
+                ok=ok,
+                status=status,
+                latency_ms=elapsed,
+                tested_at_utc=datetime.now(UTC),
+                model_tested=model_tested,
+                env_var_checked=env_var,
+                env_var_present=env_var_present,
+                message=message,
+            )
+            self._provider_test_cache[provider_id] = resp
+            return resp
+
+        if provider_id == "mock":
+            _ = self._mock_provider.generate_eod_review([], session_date="2026-01-01")
+            return _finish(
+                ok=True,
+                status="offline_mock",
+                env_var_present=True,
+                message="Deterministic offline engine responded cleanly (0 external API calls).",
+            )
+
+        if provider_id == "ollama":
+            if self._completion_fn is not None:
+                try:
+                    result = self._completion_fn(
+                        model=format_litellm_model(provider_id, model_tested),
+                        messages=[{"role": "user", "content": 'Reply with {"ok":true}'}],
+                        max_tokens=12,
+                        temperature=0.0,
+                        timeout=6.0,
+                        api_key=None,
+                        api_base=req.api_base,
+                    )
+                    if inspect.isawaitable(result):
+                        await result
+                    return _finish(
+                        ok=True,
+                        status="verified",
+                        env_var_present=True,
+                        message=f"Connected to local Ollama ({model_tested}).",
+                    )
+                except Exception as exc:
+                    return _finish(
+                        ok=False,
+                        status="unreachable",
+                        env_var_present=True,
+                        message=_sanitize_probe_error(str(exc)),
+                    )
+            base_url = (
+                req.api_base or os.environ.get("OLLAMA_API_BASE", "http://127.0.0.1:11434")
+            ).rstrip("/")
+            tags_url = f"{base_url}/api/tags"
+
+            def _ping_ollama() -> int:
+                with urllib.request.urlopen(tags_url, timeout=2.0) as resp:  # noqa: S310
+                    return int(getattr(resp, "status", 200))
+
+            try:
+                http_code = await asyncio.to_thread(_ping_ollama)
+                if 200 <= http_code < 300:
+                    return _finish(
+                        ok=True,
+                        status="verified",
+                        env_var_present=True,
+                        message=f"Local Ollama reachable at {base_url} (HTTP {http_code}).",
+                    )
+                return _finish(
+                    ok=False,
+                    status="unreachable",
+                    env_var_present=True,
+                    message=f"Local Ollama returned HTTP {http_code} at {base_url}.",
+                )
+            except Exception as exc:
+                sanitized = _sanitize_probe_error(str(exc))
+                return _finish(
+                    ok=False,
+                    status="unreachable",
+                    env_var_present=True,
+                    message=f"Local Ollama unreachable at {base_url}: {sanitized}",
+                )
+
+        env_present = bool(env_var and os.environ.get(env_var))
+        if not env_present:
+            return _finish(
+                ok=False,
+                status="missing_env_var",
+                env_var_present=False,
+                message=(
+                    f"{env_var} is not set in the server environment — FastPath will use its "
+                    "deterministic offline fallback until configured."
+                ),
+            )
+
+        completion_fn = (
+            self._completion_fn if self._completion_fn is not None else litellm.acompletion
+        )
+        try:
+            call_kwargs: dict[str, Any] = {
+                "model": format_litellm_model(provider_id, model_tested),
+                "messages": [{"role": "user", "content": 'Reply with {"ok":true}'}],
+                "max_tokens": 12,
+                "temperature": 0.0,
+                "timeout": 6.0,
+                "api_key": os.environ.get(env_var) if env_var else None,
+                "api_base": req.api_base,
+            }
+            result = completion_fn(**call_kwargs)
+            if inspect.isawaitable(result):
+                await result
+            provider_label = _PROVIDER_META[provider_id][0]
+            return _finish(
+                ok=True,
+                status="verified",
+                env_var_present=True,
+                message=f"Verified live connection to {provider_label} ({model_tested}).",
+            )
+        except Exception as exc:
+            return _finish(
+                ok=False,
+                status="unreachable",
+                env_var_present=True,
+                message=_sanitize_probe_error(str(exc)),
+            )
 
     async def assess_setup(
         self,

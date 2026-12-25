@@ -1043,3 +1043,67 @@ class AnalyticsSummary(BaseModel):
     total_tokens_spent: int = Field(default=0, ge=0)
     by_pattern: list[PatternPerformanceBucket] = Field(default_factory=list)
     by_grade: list[PatternPerformanceBucket] = Field(default_factory=list)
+
+
+AIProviderDiagnosticStatus = Literal[
+    "verified",
+    "configured_untested",
+    "missing_env_var",
+    "unreachable",
+    "offline_mock",
+]
+
+
+class AIProviderStatusItem(BaseModel):
+    """Read-only status summary for a configured or available AI provider."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider_id: LLMProviderName
+    display_name: str = Field(min_length=1)
+    api_key_env_var: str | None = None
+    env_var_present: bool
+    active_for_tasks: list[TaskType] = Field(default_factory=list)
+    status: AIProviderDiagnosticStatus
+    default_model_id: str = Field(min_length=1)
+    endpoint_hint: str = Field(min_length=1)
+    last_tested_at_utc: datetime | None = None
+    latency_ms: float | None = None
+    status_detail: str = Field(min_length=1)
+
+
+class AIProviderTestRequest(BaseModel):
+    """Request to run a live or local connectivity probe against an AI provider."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider_id: LLMProviderName
+    model_id: str | None = None
+    api_key_env_var: str | None = None
+    api_base: str | None = None
+
+    @field_validator("api_key_env_var")
+    @classmethod
+    def _validate_env_var_name(cls, value: str | None) -> str | None:
+        if value is not None and not re.fullmatch(r"[A-Z][A-Z0-9_]*", value):
+            raise ValueError(
+                "api_key_env_var must be an uppercase env var identifier (e.g. OPENROUTER_API_KEY)"
+            )
+        return value
+
+
+class AIProviderTestResponse(BaseModel):
+    """Result of an on-demand connectivity probe against an AI provider."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider_id: LLMProviderName
+    ok: bool
+    status: AIProviderDiagnosticStatus
+    latency_ms: float = Field(ge=0.0)
+    tested_at_utc: datetime
+    model_tested: str = Field(min_length=1)
+    env_var_checked: str | None = None
+    env_var_present: bool
+    message: str = Field(min_length=1)
+

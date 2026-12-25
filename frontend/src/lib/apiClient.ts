@@ -1,5 +1,11 @@
 import { z } from "zod";
 import {
+  AIProviderStatusItem,
+  AIProviderStatusItemSchema,
+  AIProviderTestRequest,
+  AIProviderTestRequestSchema,
+  AIProviderTestResponse,
+  AIProviderTestResponseSchema,
   AccountRiskProfile,
   AccountState,
   AccountStateSchema,
@@ -2903,5 +2909,163 @@ export async function openActivePosition(
     }
   );
 }
+
+// ---------------------------------------------------------------------------
+// Slice 6: AI Provider Diagnostics & On-Demand Connection Testing
+// ---------------------------------------------------------------------------
+
+function buildOfflineAiStatuses(): AIProviderStatusItem[] {
+  const routes = offlineState.routing;
+  const meta: ReadonlyArray<{
+    provider_id: AIProviderStatusItem["provider_id"];
+    display_name: string;
+    api_key_env_var: string | null;
+    default_model_id: string;
+    endpoint_hint: string;
+  }> = [
+    {
+      provider_id: "openrouter",
+      display_name: "OpenRouter",
+      api_key_env_var: "OPENROUTER_API_KEY",
+      default_model_id: "google/gemini-2.0-flash-lite-001",
+      endpoint_hint: "openrouter.ai/api/v1",
+    },
+    {
+      provider_id: "gemini",
+      display_name: "Google Gemini",
+      api_key_env_var: "GEMINI_API_KEY",
+      default_model_id: "gemini-2.0-flash",
+      endpoint_hint: "generativelanguage.googleapis.com",
+    },
+    {
+      provider_id: "anthropic",
+      display_name: "Anthropic Claude",
+      api_key_env_var: "ANTHROPIC_API_KEY",
+      default_model_id: "claude-3-5-haiku-latest",
+      endpoint_hint: "api.anthropic.com",
+    },
+    {
+      provider_id: "openai",
+      display_name: "OpenAI",
+      api_key_env_var: "OPENAI_API_KEY",
+      default_model_id: "gpt-4o-mini",
+      endpoint_hint: "api.openai.com/v1",
+    },
+    {
+      provider_id: "ollama",
+      display_name: "Ollama (Local)",
+      api_key_env_var: null,
+      default_model_id: "llama3.2",
+      endpoint_hint: "127.0.0.1:11434 (local)",
+    },
+    {
+      provider_id: "mock",
+      display_name: "Built-In Deterministic Engine",
+      api_key_env_var: null,
+      default_model_id: "mock/rockson-triage-v1",
+      endpoint_hint: "in-process deterministic engine",
+    },
+  ];
+
+  return meta.map((item) => {
+    const activeTasks = routes
+      .filter((r) => r.provider === item.provider_id)
+      .map((r) => r.task_type);
+    if (item.provider_id === "mock") {
+      return AIProviderStatusItemSchema.parse({
+        ...item,
+        env_var_present: true,
+        active_for_tasks: activeTasks,
+        status: "offline_mock",
+        last_tested_at_utc: null,
+        latency_ms: null,
+        status_detail: "Built-in deterministic fallback is always ready (0 API cost).",
+      });
+    }
+    if (item.provider_id === "ollama") {
+      return AIProviderStatusItemSchema.parse({
+        ...item,
+        env_var_present: true,
+        active_for_tasks: activeTasks,
+        status: "unreachable",
+        last_tested_at_utc: null,
+        latency_ms: null,
+        status_detail: "Backend offline — start FastAPI locally to probe Ollama.",
+      });
+    }
+    return AIProviderStatusItemSchema.parse({
+      ...item,
+      env_var_present: false,
+      active_for_tasks: activeTasks,
+      status: "missing_env_var",
+      last_tested_at_utc: null,
+      latency_ms: null,
+      status_detail: `Backend offline — ${item.api_key_env_var} cannot be verified in browser-only mode.`,
+    });
+  });
+}
+
+export async function fetchAiProviderStatuses(): Promise<ApiResult<AIProviderStatusItem[]>> {
+  return fetchJsonOrOffline(
+    "/api/providers/ai-status",
+    { method: "GET", headers: { Accept: "application/json" } },
+    (payload) => AIProviderStatusItemSchema.array().parse(payload),
+    () => buildOfflineAiStatuses()
+  );
+}
+
+export async function testAiProviderConnection(
+  request: AIProviderTestRequest
+): Promise<ApiResult<AIProviderTestResponse>> {
+  const validated = AIProviderTestRequestSchema.parse(request);
+  return fetchJsonOrOffline(
+    "/api/providers/ai-test",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(validated),
+    },
+    (payload) => AIProviderTestResponseSchema.parse(payload),
+    () => {
+      const nowIso = new Date().toISOString();
+      if (validated.provider_id === "mock") {
+        return AIProviderTestResponseSchema.parse({
+          provider_id: "mock",
+          ok: true,
+          status: "offline_mock",
+          latency_ms: 0.4,
+          tested_at_utc: nowIso,
+          model_tested: validated.model_id ?? "mock/rockson-triage-v1",
+          env_var_checked: null,
+          env_var_present: true,
+          message: "Built-in deterministic engine responded cleanly in browser-offline mode.",
+        });
+      }
+      const envMap: Record<string, string | null> = {
+        openrouter: "OPENROUTER_API_KEY",
+        gemini: "GEMINI_API_KEY",
+        anthropic: "ANTHROPIC_API_KEY",
+        openai: "OPENAI_API_KEY",
+        ollama: null,
+      };
+      const envVar = validated.api_key_env_var ?? envMap[validated.provider_id] ?? null;
+      return AIProviderTestResponseSchema.parse({
+        provider_id: validated.provider_id,
+        ok: false,
+        status: validated.provider_id === "ollama" ? "unreachable" : "missing_env_var",
+        latency_ms: 0.2,
+        tested_at_utc: nowIso,
+        model_tested: validated.model_id ?? `${validated.provider_id}/default`,
+        env_var_checked: envVar,
+        env_var_present: validated.provider_id === "ollama",
+        message:
+          validated.provider_id === "ollama"
+            ? "Backend offline — start FastAPI locally beside Ollama to test connectivity."
+            : `Backend offline — ${envVar ?? "API key"} is checked on the FastAPI server.`,
+      });
+    }
+  );
+}
+
 
 
