@@ -48,6 +48,22 @@ This guide connects **Supabase PostgreSQL** (`$0`), **Cloudflare Pages** (`$0`),
 5. In **Configure**, select **`Topstep 50K Combine`** (`prop_topstep_50k`) to simulate Topstep's `$2,000` EOD trailing drawdown, `$1,000` daily loss pause, 50% consistency cap, and `16:45 ET` flatten rule against your IBKR Paper executions.
 6. Every bracket staged via `POST /api/watchman/ibkr/stage-plan` enforces **`transmit=False`** — you must manually review and click **Transmit** inside TWS.
 
+### Cloud-First Option: Minimal Local IBKR Bridge → Fly.io
+
+To keep the web UI, API, AI models, and database in the cloud while pulling real-time CME bars from TWS/Gateway Paper on your PC:
+
+1. *(Recommended)* Set a shared token secret on Fly.io:
+   ```bash
+   fly secrets set FASTPATH_BRIDGE_TOKEN="your-random-secret"
+   ```
+2. On your PC (with TWS Paper on port `7497` or IB Gateway Paper on `4002` running):
+   ```bash
+   export IBKR_ACCOUNT_ID="DU1234567"
+   export FASTPATH_BRIDGE_TOKEN="your-random-secret"
+   ./fastpath ibkr-bridge --target https://<FLY_APP_NAME>.fly.dev --symbol MNQ --timeframe 5m --port 7497
+   ```
+3. In **Configure → Market Data & Broker Feed**, select **`IBKR Paper · Local Bridge (Cloud-First)`** to see live heartbeat, masked account ID, and last bar-close timestamp.
+
 ---
 
 ## 4. Automated Cloud Deployment (Zero-CLI GitHub Actions)

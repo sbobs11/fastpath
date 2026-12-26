@@ -1278,3 +1278,66 @@ export type OpenRouterModelCatalog = z.infer<
   typeof OpenRouterModelCatalogSchema
 >;
 
+export const MarketDataSourceModeSchema = z.enum([
+  "replay_fixtures",
+  "ibkr_local_bridge",
+  "ibkr_direct_local",
+]);
+export type MarketDataSourceMode = z.infer<typeof MarketDataSourceModeSchema>;
+
+export const MarketDataFeedConfigSchema = z
+  .object({
+    source_mode: MarketDataSourceModeSchema.default("replay_fixtures"),
+    ibkr_host: z.string().min(1).max(128).default("127.0.0.1"),
+    ibkr_port: z
+      .number()
+      .int()
+      .min(1)
+      .max(65535)
+      .refine((p) => p !== 7496 && p !== 4001, {
+        message:
+          "Live IBKR ports (7496, 4001) are permanently blocked. Use paper port 7497 or 4002.",
+      })
+      .default(7497),
+    ibkr_client_id: z.number().int().min(1).max(9999).default(41),
+    poll_interval_sec: z.number().int().min(5).max(300).default(15),
+    bar_count: z.number().int().min(4).max(200).default(24),
+    auto_evaluate_on_close: z.boolean().default(true),
+    bridge_token_configured: z.boolean().default(false),
+  })
+  .strict();
+export type MarketDataFeedConfig = z.infer<typeof MarketDataFeedConfigSchema>;
+
+export const BridgeHeartbeatStateSchema = z
+  .object({
+    connected: z.boolean().default(false),
+    connection_state: ConnectionStateSchema.default("disconnected"),
+    bridge_id: z.string().nullable().optional(),
+    account_id_masked: z.string().default("unconfigured"),
+    host: z.string().default("127.0.0.1"),
+    port: z.number().int().min(1).max(65535).default(7497),
+    last_heartbeat_utc: z.string().nullable().optional(),
+    last_bar_timestamp_utc: z.string().nullable().optional(),
+    last_symbol: FuturesRootSymbolSchema.nullable().optional(),
+    last_timeframe: SetupTimeframeSchema.nullable().optional(),
+    bars_received_count: z.number().int().min(0).default(0),
+    last_evaluation_proof_id: z.string().nullable().optional(),
+    last_error: z.string().nullable().optional(),
+  })
+  .strict();
+export type BridgeHeartbeatState = z.infer<typeof BridgeHeartbeatStateSchema>;
+
+export const MarketDataStatusResponseSchema = z
+  .object({
+    config: MarketDataFeedConfigSchema,
+    bridge: BridgeHeartbeatStateSchema,
+    direct_ibkr_connected: z.boolean(),
+    direct_ibkr_account_masked: z.string(),
+    direct_ibkr_notes: z.string().nullable().optional(),
+  })
+  .strict();
+export type MarketDataStatusResponse = z.infer<
+  typeof MarketDataStatusResponseSchema
+>;
+
+

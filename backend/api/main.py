@@ -34,8 +34,10 @@ from backend.core.risk_engine import (
 from backend.core.schemas import (
     AccountRiskProfile,
     AccountState,
+    BridgeHeartbeatState,
     ExtensionManifest,
     LLMRouteConfig,
+    MarketDataFeedConfig,
     PortfolioRoutingPolicy,
     RuleProfile,
     StrategyDefinition,
@@ -182,6 +184,7 @@ def create_app(
 
     active_account_id = "acc-v1-primary"
     saved_routing_policy: PortfolioRoutingPolicy | None = None
+    saved_market_data_config: MarketDataFeedConfig | None = None
     initial_routing_policy = PortfolioRoutingPolicy(
         mode="single_active",
         max_correlated_accounts_per_setup=1,
@@ -258,6 +261,10 @@ def create_app(
                 saved_routing_policy = PortfolioRoutingPolicy.model_validate_json(
                     custom_row.payload_json
                 )
+            elif custom_row.kind == "market_data_config":
+                saved_market_data_config = MarketDataFeedConfig.model_validate_json(
+                    custom_row.payload_json
+                )
 
         custom_extensions = session.scalars(select(CustomExtensionRow)).all()
         for ext_row in custom_extensions:
@@ -332,6 +339,12 @@ def create_app(
         risk_profiles=risk_profiles,
     )
 
+    initial_market_data_config = saved_market_data_config or MarketDataFeedConfig()
+    initial_bridge_state = BridgeHeartbeatState(
+        host=initial_market_data_config.ibkr_host,
+        port=initial_market_data_config.ibkr_port,
+    )
+
     container = AppContainer(
         engine=engine,
         session_factory=session_factory,
@@ -351,6 +364,8 @@ def create_app(
         active_account_id=active_account_id,
         notification_dispatcher=notification_dispatcher,
         routing_policy=initial_routing_policy,
+        market_data_config=initial_market_data_config,
+        bridge_state=initial_bridge_state,
     )
 
     extra_cors = [

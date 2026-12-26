@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 
 from fastapi import Request
 from sqlalchemy import Engine
@@ -16,6 +17,8 @@ from backend.core.account_evaluator import AccountEvaluator
 from backend.core.risk_engine import RiskEngine
 from backend.core.schemas import (
     AccountRiskProfile,
+    BridgeHeartbeatState,
+    MarketDataFeedConfig,
     PortfolioRoutingPolicy,
     RuleProfile,
     StrategyDefinition,
@@ -49,6 +52,9 @@ class AppContainer:
     active_account_id: str
     notification_dispatcher: NotificationDispatcher
     routing_policy: PortfolioRoutingPolicy
+    market_data_config: MarketDataFeedConfig = field(default_factory=MarketDataFeedConfig)
+    bridge_state: BridgeHeartbeatState = field(default_factory=BridgeHeartbeatState)
+    latest_live_evaluation: Any | None = None
 
 
 def get_container(request: Request) -> AppContainer:

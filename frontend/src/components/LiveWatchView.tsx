@@ -7,6 +7,7 @@ import {
   AccountState,
   ClassicPatternId,
   FuturesRootSymbol,
+  MarketDataStatusResponse,
   OHLCVBar,
   PortfolioRoutingPolicy,
   RuleProfile,
@@ -49,6 +50,7 @@ interface LiveWatchViewProps {
   remainingValiditySec?: number;
   expiredUnlocked?: boolean;
   ibkrStatus?: IBKRStatusResponse | null;
+  marketDataStatus?: MarketDataStatusResponse | null;
   ibkrStageMessage?: string | null;
   onTogglePause: () => void;
   onToggleWhy: () => void;
@@ -262,6 +264,7 @@ export function LiveWatchView({
   remainingValiditySec = 180,
   expiredUnlocked = false,
   ibkrStatus,
+  marketDataStatus,
   ibkrStageMessage,
   onTogglePause,
   onToggleWhy,
@@ -506,6 +509,43 @@ export function LiveWatchView({
                 >
                   {sessionInfo.badgeLabel}
                 </span>
+                {(() => {
+                  const mode = marketDataStatus?.config.source_mode ?? "replay_fixtures";
+                  const bridgeLive = Boolean(marketDataStatus?.bridge.connected);
+                  const directLive = Boolean(
+                    marketDataStatus?.direct_ibkr_connected || ibkrStatus?.connected
+                  );
+                  let label = "Feed: Replay Sandbox";
+                  let cls = "border-slate-700 bg-slate-900 text-slate-300 hover:border-sky-400";
+                  if (mode === "ibkr_local_bridge") {
+                    if (bridgeLive) {
+                      label = `Feed: IBKR Bridge · Live (${marketDataStatus?.bridge.account_id_masked ?? "DU***"})`;
+                      cls = "border-emerald-500/50 bg-emerald-500/15 text-emerald-200 hover:border-emerald-300";
+                    } else {
+                      label = "Feed: IBKR Bridge · Waiting";
+                      cls = "border-amber-500/50 bg-amber-500/15 text-amber-200 hover:border-amber-300";
+                    }
+                  } else if (mode === "ibkr_direct_local") {
+                    if (directLive) {
+                      label = `Feed: IBKR Direct · Connected (${marketDataStatus?.direct_ibkr_account_masked ?? ibkrStatus?.account_id_masked ?? "DU***"})`;
+                      cls = "border-emerald-500/50 bg-emerald-500/15 text-emerald-200 hover:border-emerald-300";
+                    } else {
+                      label = "Feed: IBKR Direct · Disconnected";
+                      cls = "border-amber-500/50 bg-amber-500/15 text-amber-200 hover:border-amber-300";
+                    }
+                  }
+                  return (
+                    <button
+                      id="live-feed-source-badge"
+                      type="button"
+                      onClick={onOpenConfig}
+                      title="Open Configure → Market Data & Broker Feed"
+                      className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold transition-colors ${cls}`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })()}
               </div>
               <p id="live-scope-subtitle" className="text-xs text-slate-400">
                 {armedIds.length > 1

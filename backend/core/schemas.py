@@ -1132,3 +1132,70 @@ class OpenRouterModelCatalog(BaseModel):
     system1_models: list[AIModelOption] = Field(default_factory=list)
     system2_models: list[AIModelOption] = Field(default_factory=list)
 
+
+MarketDataSourceMode = Literal[
+    "replay_fixtures",
+    "ibkr_local_bridge",
+    "ibkr_direct_local",
+]
+
+_FORBIDDEN_LIVE_IBKR_PORTS: frozenset[int] = frozenset({7496, 4001})
+
+
+class MarketDataFeedConfig(BaseModel):
+    """Non-sensitive configuration for FastPath live market data ingestion."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source_mode: MarketDataSourceMode = "replay_fixtures"
+    ibkr_host: str = Field(default="127.0.0.1", min_length=1, max_length=128)
+    ibkr_port: int = Field(default=7497, ge=1, le=65535)
+    ibkr_client_id: int = Field(default=41, ge=1, le=9999)
+    poll_interval_sec: int = Field(default=15, ge=5, le=300)
+    bar_count: int = Field(default=24, ge=4, le=200)
+    auto_evaluate_on_close: bool = True
+    bridge_token_configured: bool = False
+
+    @field_validator("ibkr_port")
+    @classmethod
+    def _block_live_ibkr_ports(cls, value: int) -> int:
+        if value in _FORBIDDEN_LIVE_IBKR_PORTS:
+            raise ValueError(
+                f"Port {value} is a known IBKR LIVE port and is permanently blocked. "
+                "Use paper port 7497 (TWS Paper) or 4002 (IB Gateway Paper)."
+            )
+        return value
+
+
+class BridgeHeartbeatState(BaseModel):
+    """Latest non-sensitive telemetry from the local IBKR Paper bar-close bridge."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    connected: bool = False
+    connection_state: ConnectionState = "disconnected"
+    bridge_id: str | None = None
+    account_id_masked: str = "unconfigured"
+    host: str = "127.0.0.1"
+    port: int = 7497
+    last_heartbeat_utc: datetime | None = None
+    last_bar_timestamp_utc: datetime | None = None
+    last_symbol: FuturesRootSymbol | None = None
+    last_timeframe: SetupTimeframe | None = None
+    bars_received_count: int = Field(default=0, ge=0)
+    last_evaluation_proof_id: str | None = None
+    last_error: str | None = None
+
+
+class MarketDataStatusResponse(BaseModel):
+    """Combined configuration, local bridge heartbeat, and direct IBKR TWS status."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    config: MarketDataFeedConfig
+    bridge: BridgeHeartbeatState
+    direct_ibkr_connected: bool
+    direct_ibkr_account_masked: str
+    direct_ibkr_notes: str | None = None
+
+

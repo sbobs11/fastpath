@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { IBKRStatusResponse } from "../lib/apiClient";
+import { IBKRStatusResponse, getApiBaseOrigin } from "../lib/apiClient";
 import {
   AIProviderStatusItem,
   AccountStage,
@@ -9,6 +9,9 @@ import {
   FuturesRootSymbol,
   LLMProviderName,
   LLMRouteConfig,
+  MarketDataFeedConfig,
+  MarketDataSourceMode,
+  MarketDataStatusResponse,
   OpenRouterModelCatalog,
   PortfolioRoutingPolicy,
   RuleProfile,
@@ -35,6 +38,7 @@ interface ConfigureViewProps {
   activeProfile: RuleProfile;
   yamlStatus: { message: string; isError: boolean } | null;
   ibkrStatus?: IBKRStatusResponse | null;
+  marketDataStatus?: MarketDataStatusResponse | null;
   accounts?: AccountState[];
   routingPolicy?: PortfolioRoutingPolicy;
   aiStatuses?: AIProviderStatusItem[];
@@ -70,6 +74,16 @@ interface ConfigureViewProps {
     provider: LLMProviderName,
     modelIdOverride?: string
   ) => Promise<void>;
+  onUpdateMarketDataConfig?: (config: MarketDataFeedConfig) => Promise<void>;
+  onRefreshMarketDataStatus?: () => Promise<void>;
+  onConnectDirectIbkr?: (params: {
+    account_id: string;
+    host: string;
+    port: number;
+    client_id: number;
+  }) => Promise<void>;
+  onDisconnectDirectIbkr?: () => Promise<void>;
+  onPollDirectIbkr?: () => Promise<void>;
 }
 
 const PATTERN_OPTIONS: ReadonlyArray<{ id: ClassicPatternId; label: string; hint: string }> = [
@@ -138,6 +152,7 @@ export function ConfigureView({
   activeProfile,
   yamlStatus,
   ibkrStatus,
+  marketDataStatus,
   accounts = [],
   routingPolicy,
   aiStatuses = [],
@@ -168,6 +183,11 @@ export function ConfigureView({
   onTestAiProvider,
   onTestAllAiProviders,
   onUpdateLlmRoute,
+  onUpdateMarketDataConfig,
+  onRefreshMarketDataStatus,
+  onConnectDirectIbkr,
+  onDisconnectDirectIbkr,
+  onPollDirectIbkr,
 }: ConfigureViewProps) {
   const armedIds = activePatternIds && activePatternIds.length > 0 ? activePatternIds : [patternId];
   const [configUnlocked, setConfigUnlocked] = useState(false);
@@ -178,10 +198,33 @@ export function ConfigureView({
   const [newAccLabel, setNewAccLabel] = useState("");
   const [newAccProfile, setNewAccProfile] = useState(activeProfile.profile_id);
   const [newAccStage, setNewAccStage] = useState<AccountStage>("EVAL_FRESH");
+  const [feedDraft, setFeedDraft] = useState<MarketDataFeedConfig>(
+    () =>
+      marketDataStatus?.config ?? {
+        source_mode: "replay_fixtures",
+        ibkr_host: "127.0.0.1",
+        ibkr_port: 7497,
+        ibkr_client_id: 41,
+        poll_interval_sec: 15,
+        bar_count: 24,
+        auto_evaluate_on_close: true,
+        bridge_token_configured: false,
+      }
+  );
+  const [feedMessage, setFeedMessage] = useState<{ text: string; isError: boolean } | null>(null);
+  const [isSavingFeed, setIsSavingFeed] = useState(false);
+  const [copiedBridgeCmd, setCopiedBridgeCmd] = useState(false);
+  const [directAccountInput, setDirectAccountInput] = useState("");
 
   useEffect(() => {
     setYamlText(serializeRuleProfileYaml(activeProfile));
   }, [activeProfile]);
+
+  useEffect(() => {
+    if (marketDataStatus?.config) {
+      setFeedDraft(marketDataStatus.config);
+    }
+  }, [marketDataStatus?.config]);
 
   const showCad = activeAccount.display_currency === "USD_WITH_CAD";
 
@@ -1348,21 +1391,472 @@ export function ConfigureView({
           );
         })()}
 
-        <div
-          id="cfg-ibkr-status"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950 px-3.5 py-2 text-xs"
-        >
-          <span className="font-medium text-slate-300">IBKR Paper Bridge</span>
-          <span
-            className={`font-mono text-xs ${
-              ibkrStatus?.connected ? "text-emerald-300" : "text-slate-400"
-            }`}
-          >
-            {ibkrStatus?.connected
-              ? `Connected (${ibkrStatus.account_id_masked} · transmit=False)`
-              : `Disconnected (local TWS port ${ibkrStatus?.port ?? 7497})`}
-          </span>
-        </div>
+        {(() => {
+          const bridge = marketDataStatus?.bridge;
+          const directConnected = Boolean(
+            marketDataStatus?.direct_ibkr_connected || ibkrStatus?.connected
+          );
+          const directMasked =
+            marketDataStatus?.direct_ibkr_account_masked ??
+            ibkrStatus?.account_id_masked ??
+            "unconfigured";
+          const bridgeConnected = Boolean(bridge?.connected);
+          const targetOrigin = getApiBaseOrigin();
+          const bridgeCommand = [
+            `./fastpath ibkr-bridge`,
+            `--target ${targetOrigin}`,
+            `--symbol ${symbol}`,
+            `--timeframe ${timeframe}`,
+            `--host ${feedDraft.ibkr_host}`,
+            `--port ${feedDraft.ibkr_port}`,
+            `--client-id ${feedDraft.ibkr_client_id}`,
+            `--interval ${feedDraft.poll_interval_sec}`,
+          ].join(" ");
+
+          const activeBadgeText =
+            feedDraft.source_mode === "ibkr_local_bridge"
+              ? bridgeConnected
+                ? `Bridge Connected (${bridge?.account_id_masked ?? "DU***"} · port ${bridge?.port ?? feedDraft.ibkr_port})`
+                : `Bridge Waiting (local TWS/Gateway port ${feedDraft.ibkr_port})`
+              : directConnected
+                ? `Connected (${directMasked} · transmit=False)`
+                : `Disconnected (local TWS port ${ibkrStatus?.port ?? feedDraft.ibkr_port})`;
+
+          const handleSaveFeed = async () => {
+            if (!onUpdateMarketDataConfig) return;
+            if (feedDraft.ibkr_port === 7496 || feedDraft.ibkr_port === 4001) {
+              setFeedMessage({
+                text: `Port ${feedDraft.ibkr_port} is a live IBKR port and is permanently blocked. Use 7497 or 4002.`,
+                isError: true,
+              });
+              return;
+            }
+            setIsSavingFeed(true);
+            setFeedMessage(null);
+            try {
+              await onUpdateMarketDataConfig(feedDraft);
+              setFeedMessage({ text: "Market data settings saved.", isError: false });
+            } catch (err) {
+              setFeedMessage({
+                text: err instanceof Error ? err.message : "Failed to save market data settings.",
+                isError: true,
+              });
+            } finally {
+              setIsSavingFeed(false);
+            }
+          };
+
+          const handleConnectDirect = async () => {
+            if (!onConnectDirectIbkr) return;
+            if (!directAccountInput.trim().toUpperCase().startsWith("DU")) {
+              setFeedMessage({
+                text: "Paper account ID must start with 'DU...' (live accounts are hard-blocked).",
+                isError: true,
+              });
+              return;
+            }
+            setIsSavingFeed(true);
+            setFeedMessage(null);
+            try {
+              await onConnectDirectIbkr({
+                account_id: directAccountInput.trim().toUpperCase(),
+                host: feedDraft.ibkr_host,
+                port: feedDraft.ibkr_port,
+                client_id: feedDraft.ibkr_client_id,
+              });
+              setFeedMessage({
+                text: "Connected to local IBKR Paper (transmit=False).",
+                isError: false,
+              });
+            } catch (err) {
+              setFeedMessage({
+                text: err instanceof Error ? err.message : "Direct IBKR connect failed.",
+                isError: true,
+              });
+            } finally {
+              setIsSavingFeed(false);
+            }
+          };
+
+          const handleDisconnectDirect = async () => {
+            if (!onDisconnectDirectIbkr) return;
+            setIsSavingFeed(true);
+            setFeedMessage(null);
+            try {
+              await onDisconnectDirectIbkr();
+              setFeedMessage({ text: "Disconnected local IBKR Paper.", isError: false });
+            } catch (err) {
+              setFeedMessage({
+                text: err instanceof Error ? err.message : "Disconnect failed.",
+                isError: true,
+              });
+            } finally {
+              setIsSavingFeed(false);
+            }
+          };
+
+          const handlePollDirect = async () => {
+            if (!onPollDirectIbkr) return;
+            setIsSavingFeed(true);
+            setFeedMessage(null);
+            try {
+              await onPollDirectIbkr();
+              setFeedMessage({ text: "Polled closed bars from IBKR Paper.", isError: false });
+            } catch (err) {
+              setFeedMessage({
+                text: err instanceof Error ? err.message : "Poll failed.",
+                isError: true,
+              });
+            } finally {
+              setIsSavingFeed(false);
+            }
+          };
+
+          const handleCopyCommand = () => {
+            if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+              navigator.clipboard.writeText(bridgeCommand).catch(() => undefined);
+            }
+            setCopiedBridgeCmd(true);
+            window.setTimeout(() => setCopiedBridgeCmd(false), 1600);
+          };
+
+          return (
+            <div
+              id="cfg-market-data-section"
+              className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/70 p-4 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-100">
+                    Market Data &amp; Broker Feed
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Paper-only (`DU...` accounts). Live IBKR ports 7496 / 4001 are permanently
+                    blocked.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span
+                    id="cfg-ibkr-status"
+                    className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold ${
+                      bridgeConnected || directConnected
+                        ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-200"
+                        : "border-slate-700 bg-slate-900 text-slate-300"
+                    }`}
+                  >
+                    {activeBadgeText}
+                  </span>
+                  {onRefreshMarketDataStatus ? (
+                    <button
+                      id="btn-refresh-market-data"
+                      type="button"
+                      onClick={() => void onRefreshMarketDataStatus()}
+                      className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:border-sky-400 hover:text-sky-200"
+                    >
+                      Refresh
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
+              <fieldset
+                disabled={!configUnlocked}
+                className={`m-0 space-y-3 border-0 p-0 ${
+                  configUnlocked ? "opacity-100" : "opacity-65"
+                }`}
+              >
+                <legend className="sr-only">Market data source and IBKR paper settings</legend>
+                <div>
+                  <label
+                    htmlFor="cfg-data-source-mode"
+                    className="mb-1 block text-[11px] font-medium text-slate-300"
+                  >
+                    Data Source Mode
+                  </label>
+                  <select
+                    id="cfg-data-source-mode"
+                    value={feedDraft.source_mode}
+                    onChange={(ev) =>
+                      setFeedDraft((prev) => ({
+                        ...prev,
+                        source_mode: ev.target.value as MarketDataSourceMode,
+                      }))
+                    }
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100"
+                  >
+                    <option value="replay_fixtures">Replay Fixtures (Offline Sandbox)</option>
+                    <option value="ibkr_local_bridge">
+                      IBKR Paper · Local Bridge (Cloud-First)
+                    </option>
+                    <option value="ibkr_direct_local">IBKR Paper · Direct Local TWS</option>
+                  </select>
+                </div>
+
+                {feedDraft.source_mode !== "replay_fixtures" ? (
+                  <>
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                      <div>
+                        <label
+                          htmlFor="cfg-ibkr-host"
+                          className="mb-1 block text-[11px] font-medium text-slate-400"
+                        >
+                          IBKR Host
+                        </label>
+                        <input
+                          id="cfg-ibkr-host"
+                          type="text"
+                          value={feedDraft.ibkr_host}
+                          onChange={(ev) =>
+                            setFeedDraft((prev) => ({ ...prev, ibkr_host: ev.target.value }))
+                          }
+                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="cfg-ibkr-port"
+                          className="mb-1 block text-[11px] font-medium text-slate-400"
+                        >
+                          Paper Port
+                        </label>
+                        <input
+                          id="cfg-ibkr-port"
+                          type="number"
+                          value={feedDraft.ibkr_port}
+                          onChange={(ev) =>
+                            setFeedDraft((prev) => ({
+                              ...prev,
+                              ibkr_port: Number(ev.target.value) || 7497,
+                            }))
+                          }
+                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="cfg-ibkr-client-id"
+                          className="mb-1 block text-[11px] font-medium text-slate-400"
+                        >
+                          Client ID
+                        </label>
+                        <input
+                          id="cfg-ibkr-client-id"
+                          type="number"
+                          min={1}
+                          max={9999}
+                          value={feedDraft.ibkr_client_id}
+                          onChange={(ev) =>
+                            setFeedDraft((prev) => ({
+                              ...prev,
+                              ibkr_client_id: Math.max(1, Number(ev.target.value) || 41),
+                            }))
+                          }
+                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="cfg-ibkr-poll-interval"
+                          className="mb-1 block text-[11px] font-medium text-slate-400"
+                        >
+                          Poll Interval (s)
+                        </label>
+                        <input
+                          id="cfg-ibkr-poll-interval"
+                          type="number"
+                          min={5}
+                          max={300}
+                          value={feedDraft.poll_interval_sec}
+                          onChange={(ev) =>
+                            setFeedDraft((prev) => ({
+                              ...prev,
+                              poll_interval_sec: Math.min(
+                                300,
+                                Math.max(5, Number(ev.target.value) || 15)
+                              ),
+                            }))
+                          }
+                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                      <span className="text-slate-400">Quick port:</span>
+                      <button
+                        id="btn-port-tws-paper"
+                        type="button"
+                        onClick={() => setFeedDraft((prev) => ({ ...prev, ibkr_port: 7497 }))}
+                        className={`rounded border px-2 py-0.5 font-mono ${
+                          feedDraft.ibkr_port === 7497
+                            ? "border-sky-400/70 bg-sky-500/20 text-sky-200"
+                            : "border-slate-700 bg-slate-900 text-slate-300"
+                        }`}
+                      >
+                        7497 TWS Paper
+                      </button>
+                      <button
+                        id="btn-port-gateway-paper"
+                        type="button"
+                        onClick={() => setFeedDraft((prev) => ({ ...prev, ibkr_port: 4002 }))}
+                        className={`rounded border px-2 py-0.5 font-mono ${
+                          feedDraft.ibkr_port === 4002
+                            ? "border-sky-400/70 bg-sky-500/20 text-sky-200"
+                            : "border-slate-700 bg-slate-900 text-slate-300"
+                        }`}
+                      >
+                        4002 Gateway Paper
+                      </button>
+                    </div>
+                  </>
+                ) : null}
+
+                {onUpdateMarketDataConfig ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      id="btn-save-market-data"
+                      type="button"
+                      disabled={isSavingFeed}
+                      onClick={() => void handleSaveFeed()}
+                      className="rounded-lg border border-emerald-500/60 bg-emerald-500/20 px-3 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/30 disabled:opacity-40"
+                    >
+                      {isSavingFeed ? "Saving…" : "Save Feed Settings"}
+                    </button>
+                    {!configUnlocked ? (
+                      <span className="text-[11px] text-slate-500">Unlock above to edit.</span>
+                    ) : null}
+                  </div>
+                ) : null}
+              </fieldset>
+
+              {feedDraft.source_mode === "ibkr_local_bridge" ? (
+                <div
+                  id="cfg-bridge-command-box"
+                  className="space-y-2.5 rounded-lg border border-slate-800 bg-[#070b14] p-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-200">
+                      Local Bridge Quick-Start (run beside TWS/Gateway Paper)
+                    </span>
+                    <button
+                      id="btn-copy-bridge-cmd"
+                      type="button"
+                      onClick={handleCopyCommand}
+                      className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:border-sky-400"
+                    >
+                      {copiedBridgeCmd ? "Copied!" : "Copy Command"}
+                    </button>
+                  </div>
+                  <pre className="overflow-x-auto rounded border border-slate-800/80 bg-slate-950 p-2.5 font-mono text-[11px] text-emerald-200">
+                    {`export IBKR_ACCOUNT_ID="DU1234567"\n${bridgeCommand}`}
+                  </pre>
+                  <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-400 sm:grid-cols-4">
+                    <div>
+                      <span className="block text-slate-500">Bridge Auth Token</span>
+                      <span className="font-mono text-slate-200">
+                        {marketDataStatus?.config.bridge_token_configured
+                          ? "FASTPATH_BRIDGE_TOKEN set"
+                          : "Optional (unset)"}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-slate-500">Last Heartbeat</span>
+                      <span className="font-mono text-slate-200">
+                        {bridge?.last_heartbeat_utc
+                          ? new Date(bridge.last_heartbeat_utc).toLocaleTimeString()
+                          : "—"}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-slate-500">Last Closed Bar</span>
+                      <span className="font-mono text-slate-200">
+                        {bridge?.last_bar_timestamp_utc
+                          ? `${bridge.last_symbol ?? symbol} ${new Date(
+                              bridge.last_bar_timestamp_utc
+                            ).toLocaleTimeString()}`
+                          : "—"}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-slate-500">Bars Received</span>
+                      <span className="font-mono text-slate-200">
+                        {bridge?.bars_received_count ?? 0}
+                      </span>
+                    </div>
+                  </div>
+                  {bridge?.last_error ? (
+                    <p className="font-mono text-[11px] text-rose-300">{bridge.last_error}</p>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {feedDraft.source_mode === "ibkr_direct_local" ? (
+                <div className="space-y-2.5 rounded-lg border border-slate-800 bg-[#070b14] p-3">
+                  <div className="text-[11px] text-slate-400">
+                    Use only when the FastPath backend itself runs on the same PC as TWS/Gateway
+                    Paper. The `DU...` ID is kept in memory only and never saved to disk.
+                  </div>
+                  <div className="flex flex-wrap items-end gap-2">
+                    <div className="min-w-[180px] flex-1">
+                      <label
+                        htmlFor="cfg-ibkr-account-input"
+                        className="mb-1 block text-[11px] font-medium text-slate-300"
+                      >
+                        Paper Account ID (DU...)
+                      </label>
+                      <input
+                        id="cfg-ibkr-account-input"
+                        type="text"
+                        placeholder="DU1234567"
+                        value={directAccountInput}
+                        onChange={(ev) => setDirectAccountInput(ev.target.value)}
+                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                      />
+                    </div>
+                    <button
+                      id="btn-connect-ibkr"
+                      type="button"
+                      disabled={isSavingFeed || !onConnectDirectIbkr}
+                      onClick={() => void handleConnectDirect()}
+                      className="rounded-lg border border-sky-500/70 bg-sky-500/20 px-3 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/30 disabled:opacity-40"
+                    >
+                      Connect TWS
+                    </button>
+                    <button
+                      id="btn-disconnect-ibkr"
+                      type="button"
+                      disabled={isSavingFeed || !directConnected || !onDisconnectDirectIbkr}
+                      onClick={() => void handleDisconnectDirect()}
+                      className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-rose-400 hover:text-rose-200 disabled:opacity-40"
+                    >
+                      Disconnect
+                    </button>
+                    <button
+                      id="btn-poll-ibkr-now"
+                      type="button"
+                      disabled={isSavingFeed || !directConnected || !onPollDirectIbkr}
+                      onClick={() => void handlePollDirect()}
+                      className="rounded-lg border border-emerald-500/60 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-40"
+                    >
+                      Poll Closed Bars Now
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              {feedMessage ? (
+                <p
+                  id="cfg-market-data-message"
+                  className={`font-mono text-[11px] ${
+                    feedMessage.isError ? "text-rose-300" : "text-emerald-300"
+                  }`}
+                >
+                  {feedMessage.text}
+                </p>
+              ) : null}
+            </div>
+          );
+        })()}
       </section>
     </div>
   );

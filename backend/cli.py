@@ -328,6 +328,90 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     mcp_parser.add_argument("--db-url", dest="sub_db_url", default=None)
 
+    # ibkr-bridge
+    bridge_parser = subparsers.add_parser(
+        "ibkr-bridge",
+        help="Run the minimal local IBKR Paper (DU...) bar-close bridge forwarding to FastPath.",
+    )
+    bridge_parser.add_argument(
+        "--target",
+        default=os.environ.get("FASTPATH_BRIDGE_TARGET", "http://127.0.0.1:8000"),
+        help="FastPath backend origin (e.g. https://fastpath-api.fly.dev).",
+    )
+    bridge_parser.add_argument(
+        "--account",
+        default=os.environ.get("IBKR_ACCOUNT_ID", ""),
+        help="IBKR Paper account ID (MUST start with DU...). Defaults to $IBKR_ACCOUNT_ID.",
+    )
+    bridge_parser.add_argument(
+        "--host",
+        default=os.environ.get("IBKR_HOST", "127.0.0.1"),
+        help="Local TWS/IB Gateway host (default: 127.0.0.1).",
+    )
+    bridge_parser.add_argument(
+        "--port",
+        type=int,
+        default=int(os.environ.get("IBKR_PORT", "7497")),
+        help="Paper socket port: 7497 (TWS Paper) or 4002 (Gateway Paper). Live ports blocked.",
+    )
+    bridge_parser.add_argument(
+        "--client-id",
+        type=int,
+        default=int(os.environ.get("IBKR_CLIENT_ID", "41")),
+        help="IBKR API client ID (default: 41).",
+    )
+    bridge_parser.add_argument(
+        "--symbol",
+        choices=["MNQ", "NQ", "MES", "ES"],
+        default="MNQ",
+        help="Futures root symbol to poll (default: MNQ).",
+    )
+    bridge_parser.add_argument(
+        "--timeframe",
+        choices=["1m", "5m", "15m"],
+        default="5m",
+        help="Bar timeframe (default: 5m).",
+    )
+    bridge_parser.add_argument(
+        "--interval",
+        type=int,
+        default=15,
+        help="Poll interval in seconds (default: 15).",
+    )
+    bridge_parser.add_argument(
+        "--bar-count",
+        type=int,
+        default=24,
+        help="Closed bars to fetch per poll (default: 24).",
+    )
+    bridge_parser.add_argument(
+        "--pattern",
+        choices=[
+            "orb_15m",
+            "vwap_reclaim",
+            "bull_flag",
+            "opening_drive_bos",
+            "fair_price_reversion",
+        ],
+        default="orb_15m",
+        help="Default pattern_id sent on bar-close ingest.",
+    )
+    bridge_parser.add_argument(
+        "--token-env",
+        default="FASTPATH_BRIDGE_TOKEN",
+        help="Env var name holding optional bridge auth token (default: FASTPATH_BRIDGE_TOKEN).",
+    )
+    bridge_parser.add_argument(
+        "--bridge-id",
+        default=None,
+        help="Optional display identifier for this bridge instance.",
+    )
+    bridge_parser.add_argument(
+        "--once",
+        action="store_true",
+        help="Run a single poll cycle and exit.",
+    )
+
     return parser
 
 
@@ -367,6 +451,49 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         print(template)
         return 0
+
+    if args.command == "ibkr-bridge":
+        from backend.adapters.base import CapabilityUnsupportedError, HITLViolationError
+        from backend.bridge.ibkr_bridge import BridgeConfig, IBKRBridgeRunner
+
+        if not str(args.account).strip():
+            print(
+                "Error: --account DU... (or IBKR_ACCOUNT_ID env var) is required for ibkr-bridge.",
+                file=sys.stderr,
+            )
+            return 1
+        token_env_name = str(args.token_env).strip()
+        bridge_token = os.environ.get(token_env_name, "").strip() or None
+        cfg = BridgeConfig(
+            target_url=args.target,
+            account_id=args.account,
+            host=args.host,
+            port=args.port,
+            client_id=args.client_id,
+            symbol=args.symbol,
+            timeframe=args.timeframe,
+            poll_interval_sec=args.interval,
+            bar_count=args.bar_count,
+            pattern_id=args.pattern,
+            bridge_token=bridge_token,
+            bridge_id=args.bridge_id,
+        )
+        try:
+            runner = IBKRBridgeRunner(cfg)
+            return runner.run_forever(once=bool(args.once))
+        except (HITLViolationError, CapabilityUnsupportedError, ValueError, RuntimeError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        except ModuleNotFoundError:
+            print(
+                "Error: Optional dependency 'ib-async' is required on the bridge host. "
+                "Install it with: backend/.venv/bin/pip install 'ib-async>=1.0.3'",
+                file=sys.stderr,
+            )
+            return 1
+        except Exception as exc:
+            print(f"Error: IBKR bridge failed: {exc}", file=sys.stderr)
+            return 1
 
     db_url = _resolve_db_url(
         getattr(args, "sub_db_url", None),

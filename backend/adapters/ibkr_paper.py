@@ -387,6 +387,51 @@ class IBKRPaperAdapter(BrokerAdapter):
             and self._transport.is_connected()
         )
 
+    def connect_local(
+        self,
+        *,
+        account_id: str,
+        host: str = "127.0.0.1",
+        port: int = 7497,
+        client_id: int = 41,
+    ) -> None:
+        """Connect to local IBKR TWS Paper / IB Gateway Paper using ``ib_async``."""
+        safe_id = validate_paper_account_id(account_id)
+        safe_port = validate_paper_port(port)
+        clean_host = host.strip() or "127.0.0.1"
+
+        self.disconnect_local()
+        transport = IBAsyncPaperTransport(host=clean_host, port=safe_port, client_id=client_id)
+        try:
+            transport.connect()
+        except ModuleNotFoundError as exc:
+            raise CapabilityUnsupportedError(
+                "Optional dependency 'ib-async' is not installed. "
+                "Install it with: backend/.venv/bin/pip install 'ib-async>=1.0.3'"
+            ) from exc
+        except Exception as exc:
+            raise CapabilityUnsupportedError(
+                f"Failed to connect to IBKR Paper TWS/Gateway at {clean_host}:{safe_port}: {exc}"
+            ) from exc
+
+        self.account_id = safe_id
+        self.host = clean_host
+        self.port = safe_port
+        self.client_id = client_id
+        self._transport = transport
+
+    def disconnect_local(self) -> None:
+        """Cleanly close any active local IBKR Paper transport socket."""
+        transport = self._transport
+        if transport is not None:
+            disconnect_fn = getattr(transport, "disconnect", None)
+            if callable(disconnect_fn):
+                try:
+                    disconnect_fn()
+                except Exception:
+                    pass
+        self._transport = None
+
     def _require_connected(self) -> tuple[str, IBKRPaperTransport]:
         if self.account_id is None:
             raise CapabilityUnsupportedError(

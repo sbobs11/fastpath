@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import hmac
 import json
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import delete, select
@@ -19,7 +21,11 @@ from backend.adapters.base import (
     CapabilityUnsupportedError,
     HITLViolationError,
 )
-from backend.adapters.ibkr_paper import mask_account_id
+from backend.adapters.ibkr_paper import (
+    mask_account_id,
+    validate_paper_account_id,
+    validate_paper_port,
+)
 from backend.api.routes import AppContainer, get_container
 from backend.core.account_evaluator import (
     RuleProfileSanitizationError,
@@ -36,10 +42,13 @@ from backend.core.schemas import (
     AccountState,
     ActivePositionState,
     AnalyticsSummary,
+    BridgeHeartbeatState,
     ClassicPatternId,
     ConflictResolutionPolicy,
     ConnectionState,
     FuturesRootSymbol,
+    MarketDataFeedConfig,
+    MarketDataStatusResponse,
     OHLCVBar,
     OrderTicketDraft,
     PortfolioRoutingPolicy,
@@ -248,6 +257,62 @@ class PollIBKRCloseRequest(BaseModel):
     min_grade: SetupGrade = "A"
     slack_enabled: bool = False
     bar_count: int = Field(default=12, ge=4, le=200)
+
+
+class IBKRConnectRequest(BaseModel):
+    """Request to connect a local FastPath server directly to IBKR Paper TWS/Gateway."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    account_id: str = Field(min_length=6, max_length=32)
+    host: str = Field(default="127.0.0.1", min_length=1, max_length=128)
+    port: int = Field(default=7497, ge=1, le=65535)
+    client_id: int = Field(default=41, ge=1, le=9999)
+
+
+class BridgeHeartbeatRequest(BaseModel):
+    """Non-sensitive heartbeat posted by the local IBKR Paper bar-close bridge."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    bridge_id: str = Field(min_length=1, max_length=128)
+    account_id: str | None = None
+    account_id_masked: str | None = None
+    host: str = Field(default="127.0.0.1", min_length=1, max_length=128)
+    port: int = Field(default=7497, ge=1, le=65535)
+    symbol: FuturesRootSymbol | None = None
+    timeframe: SetupTimeframe | None = None
+    connected: bool = True
+    last_error: str | None = None
+
+
+class BridgeBarIngestRequest(BaseModel):
+    """Closed CME futures bars pushed by the local IBKR Paper bar-close bridge."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    bridge_id: str = Field(min_length=1, max_length=128)
+    account_id: str | None = None
+    account_id_masked: str | None = None
+    host: str = Field(default="127.0.0.1", min_length=1, max_length=128)
+    port: int = Field(default=7497, ge=1, le=65535)
+    symbol: FuturesRootSymbol = "MNQ"
+    timeframe: SetupTimeframe = "5m"
+    bars: list[OHLCVBar] = Field(min_length=1)
+    pattern_id: ClassicPatternId = "orb_15m"
+    pattern_ids: list[ClassicPatternId] | None = None
+    min_grade: SetupGrade = "A"
+    slack_enabled: bool = False
+
+
+class BridgeLatestResponse(BaseModel):
+    """Latest evaluation pushed by the local IBKR bridge plus live heartbeat state."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    has_evaluation: bool
+    evaluation: EvaluateCloseResponse | None = None
+    bridge: BridgeHeartbeatState
 
 
 def _load_active_account(container: AppContainer) -> AccountState:
@@ -1077,6 +1142,103 @@ def export_trade_outcomes_csv(container: ContainerDep) -> PlainTextResponse:
     )
 
 
+def _verify_bridge_token(request: Request) -> None:
+    """Enforce FASTPATH_BRIDGE_TOKEN when configured on the server."""
+    expected = os.environ.get("FASTPATH_BRIDGE_TOKEN", "").strip()
+    if not expected:
+        return
+    header_token = request.headers.get("X-FastPath-Bridge-Token", "").strip()
+    if not header_token:
+        auth_header = request.headers.get("Authorization", "").strip()
+        if auth_header.lower().startswith("bearer "):
+            header_token = auth_header[7:].strip()
+    if not header_token or not hmac.compare_digest(header_token, expected):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing or invalid bridge token (X-FastPath-Bridge-Token).",
+        )
+
+
+def _persist_market_data_config(container: AppContainer, config: MarketDataFeedConfig) -> None:
+    sanitized = config.model_copy(update={"bridge_token_configured": False})
+    with container.session_factory() as session:
+        session.merge(
+            CustomStrategyRow(
+                item_id="watchman_market_data_config",
+                kind="market_data_config",
+                payload_json=sanitized.model_dump_json(),
+            )
+        )
+        session.commit()
+
+
+def _live_bridge_state(container: AppContainer) -> BridgeHeartbeatState:
+    st = container.bridge_state
+    if st.last_heartbeat_utc is None or not st.connected:
+        return st.model_copy(update={"connected": False, "connection_state": "disconnected"})
+    max_age_sec = max(60, container.market_data_config.poll_interval_sec * 4)
+    age_sec = (datetime.now(UTC) - st.last_heartbeat_utc.astimezone(UTC)).total_seconds()
+    if age_sec > max_age_sec:
+        return st.model_copy(update={"connected": False, "connection_state": "disconnected"})
+    return st.model_copy(update={"connected": True, "connection_state": "connected"})
+
+
+def _build_market_data_status(container: AppContainer) -> MarketDataStatusResponse:
+    caps = container.ibkr_paper.get_capabilities()
+    token_configured = bool(os.environ.get("FASTPATH_BRIDGE_TOKEN", "").strip())
+    cfg = container.market_data_config.model_copy(
+        update={"bridge_token_configured": token_configured}
+    )
+    return MarketDataStatusResponse(
+        config=cfg,
+        bridge=_live_bridge_state(container),
+        direct_ibkr_connected=caps.connection_state == "connected",
+        direct_ibkr_account_masked=mask_account_id(container.ibkr_paper.account_id),
+        direct_ibkr_notes=caps.notes,
+    )
+
+
+def _resolve_masked_bridge_account(
+    *,
+    account_id: str | None,
+    account_id_masked: str | None,
+    fallback: str,
+) -> str:
+    if account_id is not None and account_id.strip():
+        safe_id = validate_paper_account_id(account_id)
+        return mask_account_id(safe_id)
+    if account_id_masked is not None and account_id_masked.strip():
+        return account_id_masked.strip()[:24]
+    return fallback
+
+
+@router.get("/watchman/market-data", response_model=MarketDataStatusResponse)
+def get_market_data_status(container: ContainerDep) -> MarketDataStatusResponse:
+    """Return active market data feed configuration, bridge heartbeat, and direct IBKR status."""
+    return _build_market_data_status(container)
+
+
+@router.put("/watchman/market-data", response_model=MarketDataStatusResponse)
+def update_market_data_config(
+    payload: MarketDataFeedConfig,
+    container: ContainerDep,
+) -> MarketDataStatusResponse:
+    """Persist non-sensitive market data feed configuration without storing raw secrets."""
+    try:
+        validate_paper_port(payload.ibkr_port)
+    except HITLViolationError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
+    sanitized = payload.model_copy(update={"bridge_token_configured": False})
+    container.market_data_config = sanitized
+    _persist_market_data_config(container, sanitized)
+    if not container.bridge_state.connected:
+        container.bridge_state = container.bridge_state.model_copy(
+            update={"host": sanitized.ibkr_host, "port": sanitized.ibkr_port}
+        )
+    return _build_market_data_status(container)
+
+
 @router.get("/watchman/ibkr/status", response_model=IBKRStatusResponse)
 def get_ibkr_paper_status(container: ContainerDep) -> IBKRStatusResponse:
     """Return non-sensitive connection and HITL capability state for local IBKR Paper TWS."""
@@ -1090,6 +1252,35 @@ def get_ibkr_paper_status(container: ContainerDep) -> IBKRStatusResponse:
         can_stage_untransmitted=caps.can_draft_orders,
         notes=caps.notes,
     )
+
+
+@router.post("/watchman/ibkr/connect", response_model=IBKRStatusResponse)
+def connect_ibkr_paper_local(
+    payload: IBKRConnectRequest,
+    container: ContainerDep,
+) -> IBKRStatusResponse:
+    """Connect local FastPath directly to IBKR Paper TWS/Gateway (DU... only, paper port)."""
+    try:
+        container.ibkr_paper.connect_local(
+            account_id=payload.account_id,
+            host=payload.host,
+            port=payload.port,
+            client_id=payload.client_id,
+        )
+    except HITLViolationError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except CapabilityUnsupportedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    return get_ibkr_paper_status(container)
+
+
+@router.post("/watchman/ibkr/disconnect", response_model=IBKRStatusResponse)
+def disconnect_ibkr_paper_local(container: ContainerDep) -> IBKRStatusResponse:
+    """Cleanly disconnect any active local IBKR Paper TWS/Gateway socket."""
+    container.ibkr_paper.disconnect_local()
+    return get_ibkr_paper_status(container)
 
 
 @router.post("/watchman/ibkr/stage-plan", response_model=OrderTicketDraft)
@@ -1141,7 +1332,7 @@ def poll_ibkr_paper_close(
             detail="IBKR Paper returned zero historical bars for the requested contract.",
         )
 
-    return _evaluate_and_persist_bars(
+    result = _evaluate_and_persist_bars(
         container=container,
         bars=bars,
         symbol=payload.symbol,
@@ -1152,6 +1343,115 @@ def poll_ibkr_paper_close(
         slack_enabled=payload.slack_enabled,
         clock_utc=bars[-1].timestamp_utc,
         account_override=None,
+        use_session_buffer=True,
+        persist_to_session_buffer=True,
+    )
+    container.latest_live_evaluation = result
+    return result
+
+
+@router.post("/watchman/bridge/heartbeat", response_model=BridgeHeartbeatState)
+def post_bridge_heartbeat(
+    payload: BridgeHeartbeatRequest,
+    request: Request,
+    container: ContainerDep,
+) -> BridgeHeartbeatState:
+    """Record a non-sensitive heartbeat from the local IBKR Paper bar-close bridge."""
+    _verify_bridge_token(request)
+    try:
+        safe_port = validate_paper_port(payload.port)
+        masked = _resolve_masked_bridge_account(
+            account_id=payload.account_id,
+            account_id_masked=payload.account_id_masked,
+            fallback=container.bridge_state.account_id_masked,
+        )
+    except HITLViolationError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
+    now = datetime.now(UTC)
+    prev = container.bridge_state
+    container.bridge_state = prev.model_copy(
+        update={
+            "connected": payload.connected,
+            "connection_state": "connected" if payload.connected else "disconnected",
+            "bridge_id": payload.bridge_id,
+            "account_id_masked": masked,
+            "host": payload.host,
+            "port": safe_port,
+            "last_heartbeat_utc": now,
+            "last_symbol": payload.symbol or prev.last_symbol,
+            "last_timeframe": payload.timeframe or prev.last_timeframe,
+            "last_error": payload.last_error,
+        }
+    )
+    return _live_bridge_state(container)
+
+
+@router.post("/watchman/bridge/ingest", response_model=EvaluateCloseResponse)
+def ingest_bridge_bars(
+    payload: BridgeBarIngestRequest,
+    request: Request,
+    container: ContainerDep,
+) -> EvaluateCloseResponse:
+    """Ingest closed CME bars pushed by the local IBKR bridge and run Verdict Watchman."""
+    _verify_bridge_token(request)
+    try:
+        safe_port = validate_paper_port(payload.port)
+        masked = _resolve_masked_bridge_account(
+            account_id=payload.account_id,
+            account_id_masked=payload.account_id_masked,
+            fallback=container.bridge_state.account_id_masked,
+        )
+    except HITLViolationError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+
+    result = _evaluate_and_persist_bars(
+        container=container,
+        bars=payload.bars,
+        symbol=payload.symbol,
+        timeframe=payload.timeframe,
+        pattern_id=payload.pattern_id,
+        pattern_ids=payload.pattern_ids,
+        min_rvol=None,
+        min_grade=payload.min_grade,
+        slack_enabled=payload.slack_enabled,
+        clock_utc=payload.bars[-1].timestamp_utc,
+        account_override=None,
+        use_session_buffer=True,
+        persist_to_session_buffer=True,
+    )
+    now = datetime.now(UTC)
+    prev = container.bridge_state
+    container.bridge_state = prev.model_copy(
+        update={
+            "connected": True,
+            "connection_state": "connected",
+            "bridge_id": payload.bridge_id,
+            "account_id_masked": masked,
+            "host": payload.host,
+            "port": safe_port,
+            "last_heartbeat_utc": now,
+            "last_bar_timestamp_utc": payload.bars[-1].timestamp_utc,
+            "last_symbol": payload.symbol,
+            "last_timeframe": payload.timeframe,
+            "bars_received_count": prev.bars_received_count + len(payload.bars),
+            "last_evaluation_proof_id": result.proof_id,
+            "last_error": None,
+        }
+    )
+    container.latest_live_evaluation = result
+    return result
+
+
+@router.get("/watchman/bridge/latest", response_model=BridgeLatestResponse)
+def get_bridge_latest(container: ContainerDep) -> BridgeLatestResponse:
+    """Return the latest bridge-driven evaluation and live bridge heartbeat status."""
+    latest = container.latest_live_evaluation
+    eval_resp = latest if isinstance(latest, EvaluateCloseResponse) else None
+    return BridgeLatestResponse(
+        has_evaluation=eval_resp is not None,
+        evaluation=eval_resp,
+        bridge=_live_bridge_state(container),
     )
 
 

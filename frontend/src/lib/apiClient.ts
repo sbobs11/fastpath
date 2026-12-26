@@ -11,6 +11,7 @@ import {
   AccountStateSchema,
   AnalyticsSummary,
   AnalyticsSummarySchema,
+  BridgeHeartbeatStateSchema,
   CapabilitiesManifest,
   CapabilitiesManifestSchema,
   ClassicPatternId,
@@ -24,6 +25,10 @@ import {
   FuturesRootSymbol,
   LLMRouteConfig,
   LLMRouteConfigSchema,
+  MarketDataFeedConfig,
+  MarketDataFeedConfigSchema,
+  MarketDataStatusResponse,
+  MarketDataStatusResponseSchema,
   OHLCVBar,
   OHLCVBarSchema,
   OpenRouterModelCatalog,
@@ -3168,6 +3173,160 @@ export async function fetchOpenRouterModelCatalog(): Promise<
     () => structuredClone(OFFLINE_OPENROUTER_CATALOG)
   );
 }
+
+// ---------------------------------------------------------------------------
+// Live Market Data Feed Configuration & Minimal Local IBKR Bridge Helpers
+// ---------------------------------------------------------------------------
+
+export function getApiBaseOrigin(): string {
+  const env = import.meta.env as Record<string, string | undefined>;
+  const configured = (env?.VITE_API_BASE_URL ?? "").trim().replace(/\/+$/, "");
+  if (configured) {
+    return configured;
+  }
+  if (typeof window !== "undefined" && window.location?.origin) {
+    return window.location.origin;
+  }
+  return "http://127.0.0.1:8000";
+}
+
+export const BridgeLatestResponseSchema = z
+  .object({
+    has_evaluation: z.boolean(),
+    evaluation: EvaluateCloseResponseSchema.nullable().optional(),
+    bridge: BridgeHeartbeatStateSchema,
+  })
+  .strict();
+export type BridgeLatestResponse = z.infer<typeof BridgeLatestResponseSchema>;
+
+export const DEFAULT_MARKET_DATA_CONFIG: MarketDataFeedConfig = {
+  source_mode: "replay_fixtures",
+  ibkr_host: "127.0.0.1",
+  ibkr_port: 7497,
+  ibkr_client_id: 41,
+  poll_interval_sec: 15,
+  bar_count: 24,
+  auto_evaluate_on_close: true,
+  bridge_token_configured: false,
+};
+
+function offlineMarketDataStatus(
+  cfg: MarketDataFeedConfig = DEFAULT_MARKET_DATA_CONFIG
+): MarketDataStatusResponse {
+  return {
+    config: cfg,
+    bridge: {
+      connected: false,
+      connection_state: "disconnected",
+      bridge_id: null,
+      account_id_masked: "unconfigured",
+      host: cfg.ibkr_host,
+      port: cfg.ibkr_port,
+      last_heartbeat_utc: null,
+      last_bar_timestamp_utc: null,
+      last_symbol: null,
+      last_timeframe: null,
+      bars_received_count: 0,
+      last_evaluation_proof_id: null,
+      last_error: null,
+    },
+    direct_ibkr_connected: false,
+    direct_ibkr_account_masked: "unconfigured",
+    direct_ibkr_notes:
+      "Backend offline — connect to FastPath API to configure live IBKR Paper bridge or direct TWS.",
+  };
+}
+
+export async function fetchMarketDataStatus(): Promise<
+  ApiResult<MarketDataStatusResponse>
+> {
+  return fetchJsonOrOffline(
+    "/api/watchman/market-data",
+    { method: "GET", headers: { Accept: "application/json" } },
+    (payload) => MarketDataStatusResponseSchema.parse(payload),
+    () => offlineMarketDataStatus()
+  );
+}
+
+export async function updateMarketDataConfig(
+  config: MarketDataFeedConfig
+): Promise<ApiResult<MarketDataStatusResponse>> {
+  const validated = MarketDataFeedConfigSchema.parse(config);
+  return fetchJsonOrOffline(
+    "/api/watchman/market-data",
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(validated),
+    },
+    (payload) => MarketDataStatusResponseSchema.parse(payload),
+    () => offlineMarketDataStatus(validated)
+  );
+}
+
+export async function connectDirectIbkr(params: {
+  account_id: string;
+  host: string;
+  port: number;
+  client_id: number;
+}): Promise<IBKRStatusResponse> {
+  const response = await fetch(apiUrl("/api/watchman/ibkr/connect"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify(params),
+  });
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(body.detail ?? `IBKR Paper connect failed (${response.status}).`);
+  }
+  return IBKRStatusResponseSchema.parse((await response.json()) as unknown);
+}
+
+export async function disconnectDirectIbkr(): Promise<IBKRStatusResponse> {
+  const response = await fetch(apiUrl("/api/watchman/ibkr/disconnect"), {
+    method: "POST",
+    headers: { Accept: "application/json" },
+  });
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(body.detail ?? `IBKR Paper disconnect failed (${response.status}).`);
+  }
+  return IBKRStatusResponseSchema.parse((await response.json()) as unknown);
+}
+
+export async function pollDirectIbkrClose(params: {
+  symbol: FuturesRootSymbol;
+  timeframe: SetupTimeframe;
+  pattern_id: ClassicPatternId;
+  min_grade: SetupGrade;
+  slack_enabled: boolean;
+  bar_count: number;
+}): Promise<EvaluateCloseResponse> {
+  const response = await fetch(apiUrl("/api/watchman/ibkr/poll-close"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify(params),
+  });
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as { detail?: string };
+    throw new Error(body.detail ?? `IBKR Paper bar poll failed (${response.status}).`);
+  }
+  return EvaluateCloseResponseSchema.parse((await response.json()) as unknown);
+}
+
+export async function fetchBridgeLatest(): Promise<ApiResult<BridgeLatestResponse>> {
+  return fetchJsonOrOffline(
+    "/api/watchman/bridge/latest",
+    { method: "GET", headers: { Accept: "application/json" } },
+    (payload) => BridgeLatestResponseSchema.parse(payload),
+    () => ({
+      has_evaluation: false,
+      evaluation: null,
+      bridge: offlineMarketDataStatus().bridge,
+    })
+  );
+}
+
 
 
 

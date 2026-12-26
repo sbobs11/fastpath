@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ConfigureView } from "./components/ConfigureView";
 import { HistoryModal } from "./components/HistoryModal";
 import { LiveWatchView } from "./components/LiveWatchView";
@@ -7,12 +7,16 @@ import {
   ApiDataSource,
   IBKRStatusResponse,
   WatchmanFixtureId,
+  connectDirectIbkr,
   deleteWatchmanAccount,
+  disconnectDirectIbkr,
   evaluateBarClose,
   exportOutcomesCsv,
   fetchAiProviderStatuses,
   fetchAnalyticsSummary,
+  fetchBridgeLatest,
   fetchIbkrPaperStatus,
+  fetchMarketDataStatus,
   fetchOpenRouterModelCatalog,
   fetchProofRecord,
   fetchRoutingConfigs,
@@ -20,12 +24,14 @@ import {
   fetchWatchmanState,
   importRuleProfileYaml,
   openActivePosition,
+  pollDirectIbkrClose,
   recordTradeOutcome,
   resetSingleDefaultAccount,
   seedDemoPortfolio,
   stageIbkrPaperPlan,
   testAiProviderConnection,
   updateActiveAccount,
+  updateMarketDataConfig,
   updateRoutingConfig,
   updateRoutingPolicy,
   upsertWatchmanAccount,
@@ -40,6 +46,8 @@ import {
   FuturesRootSymbol,
   LLMProviderName,
   LLMRouteConfig,
+  MarketDataFeedConfig,
+  MarketDataStatusResponse,
   OHLCVBar,
   OpenRouterModelCatalog,
   PortfolioRoutingPolicy,
@@ -212,7 +220,9 @@ export function App() {
   const [proofRecord, setProofRecord] = useState<ProvenanceRecord | null>(null);
   const [proofError, setProofError] = useState<string | null>(null);
   const [ibkrStatus, setIbkrStatus] = useState<IBKRStatusResponse | null>(null);
+  const [marketDataStatus, setMarketDataStatus] = useState<MarketDataStatusResponse | null>(null);
   const [ibkrStageMessage, setIbkrStageMessage] = useState<string | null>(null);
+  const lastSeenBridgeProofRef = useRef<string | null>(null);
   const [accounts, setAccounts] = useState<AccountState[]>([FALLBACK_ACCOUNT]);
   const [routingPolicy, setRoutingPolicy] = useState<PortfolioRoutingPolicy>({
     mode: "single_active",
@@ -245,15 +255,17 @@ export function App() {
   useEffect(() => {
     let active = true;
     async function hydrate() {
-      const [stateRes, outRes, anaRes, ibkrRes, aiRes, routesRes, catalogRes] = await Promise.all([
-        fetchWatchmanState(),
-        fetchTradeOutcomes(),
-        fetchAnalyticsSummary(),
-        fetchIbkrPaperStatus(),
-        fetchAiProviderStatuses(),
-        fetchRoutingConfigs(),
-        fetchOpenRouterModelCatalog(),
-      ]);
+      const [stateRes, outRes, anaRes, ibkrRes, mdRes, aiRes, routesRes, catalogRes] =
+        await Promise.all([
+          fetchWatchmanState(),
+          fetchTradeOutcomes(),
+          fetchAnalyticsSummary(),
+          fetchIbkrPaperStatus(),
+          fetchMarketDataStatus(),
+          fetchAiProviderStatuses(),
+          fetchRoutingConfigs(),
+          fetchOpenRouterModelCatalog(),
+        ]);
       if (!active) return;
       if (stateRes.data.rule_profiles.length > 0) {
         setRuleProfiles(stateRes.data.rule_profiles);
@@ -271,6 +283,7 @@ export function App() {
       setOutcomes(outRes.data);
       setAnalytics(anaRes.data);
       setIbkrStatus(ibkrRes.data);
+      setMarketDataStatus(mdRes.data);
       setAiStatuses(aiRes.data);
       setLlmRoutes(routesRes.data);
       setOpenRouterCatalog(catalogRes.data);
@@ -280,6 +293,51 @@ export function App() {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!isLive || marketDataStatus?.config.source_mode !== "ibkr_local_bridge") {
+      return;
+    }
+    let cancelled = false;
+    const intervalMs = Math.max(5, marketDataStatus.config.poll_interval_sec) * 1000;
+    const pollBridge = async () => {
+      const res = await fetchBridgeLatest();
+      if (cancelled || res.source !== "live") return;
+      setMarketDataStatus((prev) => (prev ? { ...prev, bridge: res.data.bridge } : prev));
+      const latestEval = res.data.evaluation;
+      if (
+        res.data.has_evaluation &&
+        latestEval &&
+        latestEval.proof_id !== lastSeenBridgeProofRef.current
+      ) {
+        lastSeenBridgeProofRef.current = latestEval.proof_id;
+        setInputBars(latestEval.input_bars);
+        setSessionContext(latestEval.session_context ?? null);
+        setHeartbeat(latestEval.heartbeat_message);
+        if (latestEval.envelope) {
+          setEnvelope(latestEval.envelope);
+          const lastBar = latestEval.input_bars[latestEval.input_bars.length - 1];
+          if (lastBar) {
+            setAlertTimeEt(
+              new Date(lastBar.timestamp_utc).toLocaleTimeString("en-US", {
+                timeZone: "America/New_York",
+                hour: "2-digit",
+                minute: "2-digit",
+                hour12: false,
+              }) + " ET"
+            );
+          }
+        }
+      }
+    };
+    const timerId = window.setInterval(() => {
+      void pollBridge();
+    }, intervalMs);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timerId);
+    };
+  }, [isLive, marketDataStatus?.config.source_mode, marketDataStatus?.config.poll_interval_sec]);
 
   const activeProfile = useMemo(
     () =>
@@ -1084,6 +1142,68 @@ export function App() {
     setAiStatuses(refreshed.data);
   };
 
+  const handleUpdateMarketDataConfig = async (config: MarketDataFeedConfig) => {
+    const res = await updateMarketDataConfig(config);
+    setDataSource(res.source);
+    setMarketDataStatus(res.data);
+  };
+
+  const handleRefreshMarketDataStatus = async () => {
+    const [mdRes, ibkrRes] = await Promise.all([
+      fetchMarketDataStatus(),
+      fetchIbkrPaperStatus(),
+    ]);
+    setMarketDataStatus(mdRes.data);
+    setIbkrStatus(ibkrRes.data);
+  };
+
+  const handleConnectDirectIbkr = async (params: {
+    account_id: string;
+    host: string;
+    port: number;
+    client_id: number;
+  }) => {
+    const nextStatus = await connectDirectIbkr(params);
+    setIbkrStatus(nextStatus);
+    const mdRes = await fetchMarketDataStatus();
+    setMarketDataStatus(mdRes.data);
+  };
+
+  const handleDisconnectDirectIbkr = async () => {
+    const nextStatus = await disconnectDirectIbkr();
+    setIbkrStatus(nextStatus);
+    const mdRes = await fetchMarketDataStatus();
+    setMarketDataStatus(mdRes.data);
+  };
+
+  const handlePollDirectIbkr = async () => {
+    const latestEval = await pollDirectIbkrClose({
+      symbol,
+      timeframe,
+      pattern_id: patternId,
+      min_grade: minGrade,
+      slack_enabled: slackEnabled,
+      bar_count: marketDataStatus?.config.bar_count ?? 24,
+    });
+    setInputBars(latestEval.input_bars);
+    setSessionContext(latestEval.session_context ?? null);
+    setHeartbeat(latestEval.heartbeat_message);
+    if (latestEval.envelope) {
+      setEnvelope(latestEval.envelope);
+      const lastBar = latestEval.input_bars[latestEval.input_bars.length - 1];
+      if (lastBar) {
+        setAlertTimeEt(
+          new Date(lastBar.timestamp_utc).toLocaleTimeString("en-US", {
+            timeZone: "America/New_York",
+            hour: "2-digit",
+            minute: "2-digit",
+            hour12: false,
+          }) + " ET"
+        );
+      }
+    }
+  };
+
   const remainingDaily = Math.round(
     activeProfile.max_daily_loss_usd + activeAccount.realized_daily_pnl_usd
   );
@@ -1203,6 +1323,7 @@ export function App() {
             remainingValiditySec={remainingValiditySec}
             expiredUnlocked={expiredUnlocked}
             ibkrStatus={ibkrStatus}
+            marketDataStatus={marketDataStatus}
             ibkrStageMessage={ibkrStageMessage}
             onTogglePause={() => setIsLive((prev) => !prev)}
             onToggleWhy={() => setWhyOpen((prev) => !prev)}
@@ -1251,6 +1372,7 @@ export function App() {
             activeProfile={activeProfile}
             yamlStatus={yamlStatus}
             ibkrStatus={ibkrStatus}
+            marketDataStatus={marketDataStatus}
             accounts={accounts}
             routingPolicy={routingPolicy}
             aiStatuses={aiStatuses}
@@ -1289,6 +1411,11 @@ export function App() {
             onTestAiProvider={handleTestAiProvider}
             onTestAllAiProviders={handleTestAllAiProviders}
             onUpdateLlmRoute={handleUpdateLlmRoute}
+            onUpdateMarketDataConfig={handleUpdateMarketDataConfig}
+            onRefreshMarketDataStatus={handleRefreshMarketDataStatus}
+            onConnectDirectIbkr={handleConnectDirectIbkr}
+            onDisconnectDirectIbkr={handleDisconnectDirectIbkr}
+            onPollDirectIbkr={handlePollDirectIbkr}
           />
         )}
       </main>
